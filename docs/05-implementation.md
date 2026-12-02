@@ -109,7 +109,7 @@ bun run dev            # 构建 web + 启动 gateway，并起 Vite HMR（代理 
 棋类 GUI 添加引擎时通常不能传命令行参数，所以 shell 支持「一次 init，之后无参启动」：
 
 ```sh
-uci_shell init --addr ws://gateway:11717 --token SECRET
+uci_shell init --addr ws://127.0.0.1:11717 --token SECRET
 uci_shell            # 自动读取上面的配置
 ```
 

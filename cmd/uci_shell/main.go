@@ -4,7 +4,7 @@
 // Chess GUIs usually cannot pass command-line arguments, so the shell also
 // reads a config file written by `uci_shell init`:
 //
-//	uci_shell init --addr ws://gateway:11717 --token SECRET
+//	uci_shell init --addr ws://127.0.0.1:11717 --token SECRET
 //	uci_shell                      # picks up the config automatically
 //
 // Lookup order: --config, $UCI_HUB_CONFIG, <UserConfigDir>/uci_hub/shell.toml.
@@ -15,6 +15,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"os/signal"
 	"strings"
@@ -82,7 +83,7 @@ func runShell(args []string, log *slog.Logger) {
 	}
 	if cfg.Addr == "" {
 		fmt.Fprintln(os.Stderr, "uci_shell: no server address configured")
-		fmt.Fprintln(os.Stderr, "  run: uci_shell init --addr ws://gateway:11717 [--token TOKEN]")
+		fmt.Fprintln(os.Stderr, "  run: uci_shell init --addr ws://127.0.0.1:11717 [--token TOKEN]")
 		fmt.Fprintln(os.Stderr, "  or:  uci_shell --addr HOST:PORT")
 		os.Exit(2)
 	}
@@ -145,7 +146,7 @@ func runInit(args []string) {
 	}
 	if cfg.Addr == "" {
 		fmt.Fprintln(os.Stderr, "uci_shell init: --addr is required")
-		fmt.Fprintln(os.Stderr, "  e.g. uci_shell init --addr ws://gateway:11717")
+		fmt.Fprintln(os.Stderr, "  e.g. uci_shell init --addr ws://127.0.0.1:11717")
 		os.Exit(2)
 	}
 	if !strings.Contains(cfg.Addr, "://") && !strings.Contains(cfg.Addr, ":") {
@@ -162,7 +163,37 @@ func runInit(args []string) {
 	if cfg.Token != "" {
 		fmt.Println("  token = <set>")
 	}
+	// An unresolvable name here would only surface later as a shell that
+	// answers nothing, which is impossible to diagnose from a chess GUI.
+	if host := hostOf(cfg.Addr); host != "" && net.ParseIP(host) == nil {
+		if _, err := net.LookupHost(host); err != nil {
+			fmt.Fprintf(os.Stderr, "uci_shell init: warning: host %q does not resolve; the shell will fall back to local answers\n", host)
+			fmt.Fprintf(os.Stderr, "  use 127.0.0.1:%s if the gateway runs on this machine, or add \"127.0.0.1 %s\" to /etc/hosts\n",
+				portOf(cfg.Addr), host)
+		}
+	}
 	fmt.Println("launch the shell with no arguments to use it.")
+}
+
+// hostOf extracts the host from addr, which may or may not carry a scheme.
+func hostOf(addr string) string {
+	s := addr
+	if after := strings.SplitN(s, "://", 2); len(after) == 2 {
+		s = after[1]
+	}
+	if i := strings.IndexAny(s, ":/"); i >= 0 {
+		s = s[:i]
+	}
+	return s
+}
+
+// portOf extracts the port from addr, defaulting to the uci_net default.
+func portOf(addr string) string {
+	i := strings.LastIndex(addr, ":")
+	if i < 0 || i == len(addr)-1 {
+		return "11717"
+	}
+	return addr[i+1:]
 }
 
 func durOr(s string, def time.Duration) (time.Duration, error) {

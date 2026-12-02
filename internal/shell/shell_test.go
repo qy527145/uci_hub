@@ -170,6 +170,64 @@ func TestShellLocalFallbackWhenDisconnected(t *testing.T) {
 	}
 }
 
+// TestShellHandshakeBurstIsForwarded covers the piped/scripted case: all the
+// handshake lines arrive before the gateway link is up, so they are buffered
+// and replayed. The buffered `go` must reach the engine, not the local
+// fallback, or the caller gets `uciok` and `readyok` and never a `bestmove`.
+func TestShellHandshakeBurstIsForwarded(t *testing.T) {
+	gwAddr, stopGW := startGatewayAt(t, "127.0.0.1:0")
+	defer stopGW()
+
+	p := runShell(t, gwAddr)
+	for _, line := range []string{"uci", "isready", "position startpos moves g1f3", "go depth 1"} {
+		write(t, p, line)
+	}
+	if _, ok := testutil.WaitLine(p.out, 10*time.Second, uci.IsBestMove); !ok {
+		t.Fatal("buffered go never reached the engine")
+	}
+
+	// The engine's own identity must reach the client even though the fallback
+	// may have answered `uci` first while the link was still coming up.
+	write(t, p, "uci")
+	got, ok := testutil.CollectUntil(p.out, 5*time.Second, uci.IsUCIOK)
+	if !ok || !contains(got, "id name FakeFish") {
+		t.Fatalf("real engine handshake not passed through: %q", got)
+	}
+
+	write(t, p, "quit")
+	select {
+	case <-p.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("shell did not exit")
+	}
+}
+
+// TestShellFlushesSearchOnStdinClose covers `printf 'go ...' | uci_shell`:
+// stdin closes immediately, but the answer must still be written out.
+func TestShellFlushesSearchOnStdinClose(t *testing.T) {
+	gwAddr, stopGW := startGatewayAt(t, "127.0.0.1:0")
+	defer stopGW()
+
+	p := runShell(t, gwAddr)
+	write(t, p, "uci")
+	if _, ok := testutil.WaitLine(p.out, 5*time.Second, uci.IsUCIOK); !ok {
+		t.Fatal("no uciok")
+	}
+	write(t, p, "position startpos moves g1f3")
+	write(t, p, "go depth 1")
+	_ = p.in.Close()
+
+	got, ok := testutil.CollectUntil(p.out, 10*time.Second, uci.IsBestMove)
+	if !ok {
+		t.Fatalf("search result discarded on stdin close: %q", got)
+	}
+	select {
+	case <-p.done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("shell did not exit after the search finished")
+	}
+}
+
 func write(t *testing.T, p *shellProc, line string) {
 	t.Helper()
 	if _, err := io.WriteString(p.in, line+"\n"); err != nil {

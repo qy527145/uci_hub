@@ -16,6 +16,7 @@ import (
 	"uci_hub/internal/remote"
 	"uci_hub/internal/session"
 	"uci_hub/internal/transport"
+	"uci_hub/internal/uci"
 )
 
 // transportForAddr is WebSocket only now. A bare host:port is accepted and
@@ -61,6 +62,10 @@ func (c *Config) Validate() error {
 
 const maxPending = 4096
 
+// drainTimeout bounds how long the shell keeps the connection open after stdin
+// closes, waiting for an answer to the last command it was given.
+const drainTimeout = 15 * time.Second
+
 // runner coordinates stdin, the reconnecting network client, and stdout.
 type runner struct {
 	cfg     Config
@@ -78,6 +83,18 @@ type runner struct {
 	pending    []string
 	lostAt     time.Time
 	warned     bool
+	// searching is true between a `go` and the matching `bestmove`, so closing
+	// stdin can wait for the answer instead of throwing it away.
+	searching bool
+	// servedLocal records handshake commands answered by the local fallback.
+	// Once a real connection arrives they are replayed, so the GUI is handed
+	// the engine's own identity and option list instead of the placeholder.
+	servedUCI     bool
+	servedIsReady bool
+	// warnedQueued keeps the "command queued" notice to one line.
+	warnedQueued bool
+	// warnedDial keeps the "gateway unreachable" notice to one line.
+	warnedDial bool
 
 	done         chan struct{}
 	firstAttempt chan struct{}
@@ -149,6 +166,11 @@ func Run(ctx context.Context, cfg Config, stdin io.Reader, stdout, stderr io.Wri
 			return ctx.Err()
 		case line, ok := <-lines:
 			if !ok {
+				// stdin closed. A piped or scripted caller usually has a search
+				// in flight; exiting now would throw its answer away. Hold the
+				// link open until the engine speaks, or the drain budget runs
+				// out.
+				r.drain()
 				r.stop()
 				return <-readErr
 			}
@@ -156,6 +178,39 @@ func Run(ctx context.Context, cfg Config, stdin io.Reader, stdout, stderr io.Wri
 				r.stop()
 				return nil
 			}
+		}
+	}
+}
+
+// drain waits for an in-flight search to finish before the shell exits. It
+// returns immediately when nothing is running.
+func (r *runner) drain() {
+	r.mu.Lock()
+	busy := r.searching
+	client := r.client
+	r.mu.Unlock()
+	if !busy || client == nil {
+		return
+	}
+
+	deadline := time.Now().Add(drainTimeout)
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
+	for time.Now().Before(deadline) {
+		select {
+		case <-r.done:
+			return
+		case <-tick.C:
+		}
+		r.mu.Lock()
+		busy = r.searching
+		alive := r.client == client
+		r.mu.Unlock()
+		if !busy {
+			return
+		}
+		if !alive {
+			return
 		}
 	}
 }
@@ -190,6 +245,7 @@ func (r *runner) handleLine(line string) bool {
 	if c != nil {
 		if err := c.Send(line); err == nil {
 			r.tracker.Observe(line)
+			r.markSent(line)
 			return false
 		}
 		// The connection died between the health check and the write.
@@ -198,6 +254,9 @@ func (r *runner) handleLine(line string) bool {
 
 	if r.canFallback() && r.localFallback(line) {
 		return false
+	}
+	if !r.canFallback() {
+		r.noteQueued(line)
 	}
 	r.buffer(line)
 	return false
@@ -240,20 +299,87 @@ func (r *runner) activateFallback() {
 
 // localFallback answers a handful of handshake commands while disconnected so
 // the GUI does not hang. It reports whether it handled the line.
+//
+// Only idempotent queries are answered: `uci` and `isready`. Everything else,
+// `stop` included, is buffered instead — a `stop` answered locally would be
+// lost and leave the real engine searching forever once the link comes up.
 func (r *runner) localFallback(line string) bool {
 	switch strings.TrimSpace(line) {
 	case "uci":
+		r.mu.Lock()
+		r.servedUCI = true
+		r.mu.Unlock()
 		r.out.line("id name uci_hub shell")
 		r.out.line("id author uci_hub")
 		r.out.line("uciok")
 		return true
 	case "isready":
+		r.mu.Lock()
+		r.servedIsReady = true
+		r.mu.Unlock()
 		r.out.line("readyok")
-		return true
-	case "stop", "ponderhit":
 		return true
 	}
 	return false
+}
+
+// markSent records the effect a forwarded command has on local bookkeeping.
+func (r *runner) markSent(line string) {
+	switch uci.Classify(line) {
+	case uci.Go:
+		r.mu.Lock()
+		r.searching = true
+		r.mu.Unlock()
+	case uci.Stop:
+		r.mu.Lock()
+		r.searching = false
+		r.mu.Unlock()
+	}
+}
+
+// markOutput clears the searching flag once the engine answers.
+func (r *runner) markOutput(line string) {
+	if uci.IsBestMove(line) {
+		r.mu.Lock()
+		r.searching = false
+		r.mu.Unlock()
+	}
+}
+
+// noteQueued tells the user once that commands are being held for the
+// connection instead of being dropped.
+func (r *runner) noteQueued(line string) {
+	if uci.Classify(line) != uci.Go {
+		return
+	}
+	r.mu.Lock()
+	already := r.warnedQueued
+	r.warnedQueued = true
+	r.mu.Unlock()
+	if !already {
+		r.out.line("info string uci_hub: not connected, command queued until the gateway is reachable")
+	}
+}
+
+// replayHandshake re-sends the handshake after the local fallback already
+// answered it, so the GUI receives the real engine's identity and options.
+// Engines tolerate a repeated `uci`; the cost is one extra option dump.
+func (r *runner) replayHandshake() []string {
+	r.mu.Lock()
+	needUCI := r.servedUCI
+	needReady := r.servedIsReady
+	r.servedUCI = false
+	r.servedIsReady = false
+	r.mu.Unlock()
+
+	var out []string
+	if needUCI {
+		out = append(out, "uci")
+	}
+	if needReady {
+		out = append(out, "isready")
+	}
+	return out
 }
 
 func (r *runner) buffer(line string) {
@@ -282,10 +408,17 @@ func (r *runner) install(c *remote.Client) {
 	r.client = c
 	r.sessionID = c.SessionID()
 	r.hadSession = true
+	// A live link means the placeholder answers are over. Leaving this set
+	// would keep the local fallback alive across every later hiccup.
+	r.fallbackOn = false
 	r.lostAt = time.Time{}
 	pending := r.pending
 	r.pending = nil
 	r.mu.Unlock()
+
+	// The fallback may already have answered `uci`; ask the real engine again
+	// so the GUI learns its actual name and option list.
+	pending = append(r.replayHandshake(), pending...)
 
 	for i, line := range pending {
 		if err := c.Send(line); err != nil {
@@ -295,6 +428,7 @@ func (r *runner) install(c *remote.Client) {
 			return
 		}
 		r.tracker.Observe(line)
+		r.markSent(line)
 	}
 }
 
@@ -312,6 +446,7 @@ func (r *runner) connectLoop(ctx context.Context) {
 		c, err := r.connectOnce(ctx)
 		if err != nil {
 			r.signalFirstAttempt()
+			r.noteConnectError(err)
 			if time.Since(r.startedAt) >= r.grace() {
 				r.activateFallback()
 			}
@@ -399,6 +534,7 @@ func (r *runner) connectOnce(ctx context.Context) (*remote.Client, error) {
 func (r *runner) pump(c *remote.Client) {
 	for line := range c.Lines() {
 		r.out.line(line)
+		r.markOutput(line)
 		if seq := c.LastSeq(); seq > 0 {
 			r.mu.Lock()
 			if seq > r.lastSeq {
@@ -433,4 +569,58 @@ func (r *runner) noteFailure() {
 		r.warned = true
 		r.out.line(fmt.Sprintf("info string uci_hub: reconnect window %s elapsed, retrying", r.cfg.ReconnectWindow))
 	}
+}
+
+// noteConnectError reports the first dial failure once, on stdout as an info
+// string so a GUI shows it, and on stderr for a terminal user. Without it a
+// wrong address looks exactly like a healthy engine that answers nothing.
+func (r *runner) noteConnectError(err error) {
+	if err == nil {
+		return
+	}
+	r.mu.Lock()
+	already := r.warnedDial
+	if !already {
+		r.warnedDial = true
+	}
+	r.mu.Unlock()
+	if already {
+		return
+	}
+	msg := err.Error()
+	if hint := dialHint(r.cfg.Addr, msg); hint != "" {
+		msg += " — " + hint
+	}
+	fmt.Fprintf(r.errOut, "uci_hub: cannot reach %s: %s\n", r.cfg.Addr, msg)
+	r.out.line("info string uci_hub: gateway unreachable (" + msg + ")")
+}
+
+// dialHint turns the two failure modes that look like "the engine is silent"
+// into something actionable: an unresolvable name, and a proxy intercepting a
+// loopback address.
+func dialHint(addr, errMsg string) string {
+	if strings.Contains(errMsg, "no such host") {
+		host := addr
+		if after := strings.SplitN(addr, "://", 2); len(after) == 2 {
+			host = after[1]
+		}
+		if i := strings.IndexAny(host, ":/"); i >= 0 {
+			host = host[:i]
+		}
+		return fmt.Sprintf("host %q does not resolve; use 127.0.0.1:%s, or add \"127.0.0.1 %s\" to /etc/hosts",
+			host, portOf(addr), host)
+	}
+	if strings.Contains(errMsg, "context deadline exceeded") || strings.Contains(errMsg, "proxyconnect") {
+		return "a proxy may be intercepting the connection; add the host to the NO_PROXY list"
+	}
+	return ""
+}
+
+// portOf extracts the port from addr, defaulting to the uci_net default.
+func portOf(addr string) string {
+	i := strings.LastIndex(addr, ":")
+	if i < 0 || i == len(addr)-1 {
+		return "11717"
+	}
+	return addr[i+1:]
 }

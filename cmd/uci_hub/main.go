@@ -83,7 +83,7 @@ func runShell(ctx context.Context, args []string, log *slog.Logger) {
 	}
 	if cfg.Addr == "" {
 		fmt.Fprintln(os.Stderr, "uci_hub shell: no server address configured")
-		fmt.Fprintln(os.Stderr, "  run: uci_shell init --addr ws://gateway:11717 [--token TOKEN]")
+		fmt.Fprintln(os.Stderr, "  run: uci_shell init --addr ws://127.0.0.1:11717 [--token TOKEN]")
 		fmt.Fprintln(os.Stderr, "  or:  uci_hub shell --addr HOST:PORT")
 		os.Exit(2)
 	}
