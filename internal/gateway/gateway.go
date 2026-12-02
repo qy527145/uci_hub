@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
-	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -20,17 +19,20 @@ import (
 
 // Config describes a Gateway.
 type Config struct {
-	Listen    string
-	WebListen string // when non-empty, start an HTTP server (web UI + WS uci_net)
-	Token     string
-	Backends  []BackendConfig
-	Policy    PolicyConfig
-	Billing   BillingConfig
+	Listen   string
+	Token    string
+	Backends []BackendConfig
+	// Engine, when Path is set, makes the Gateway a compute server too: it
+	// spawns one engine process per session, exactly like the retired node
+	// profile did. Empty Path means "route only".
+	Engine   EngineConfig
+	Upstream UpstreamConfig
+	Policy   PolicyConfig
+	Billing  BillingConfig
 }
 
 // DefaultConfig returns a Gateway config with documented defaults. The single
-// port 11717 serves the web console, the admin API, WS uci_net and raw TCP
-// uci_net.
+// port 11717 serves the web console, the admin API and WS uci_net.
 func DefaultConfig() Config {
 	return Config{
 		Listen: "0.0.0.0:11717",
@@ -40,6 +42,7 @@ func DefaultConfig() Config {
 			Scheduler:    "least_load",
 			ResumeWindow: 60,
 			QueueTimeout: 30,
+			MaxHops:      1,
 		},
 		Billing: BillingConfig{Metering: "duration"},
 	}
@@ -64,6 +67,17 @@ func (c *Config) Validate() error {
 	}
 	if c.Policy.QueueTimeout <= 0 {
 		c.Policy.QueueTimeout = 30
+	}
+	if c.Policy.MaxHops <= 0 {
+		c.Policy.MaxHops = 1
+	}
+	if err := c.Engine.normalize(); err != nil {
+		return err
+	}
+	if c.Upstream.URL != "" {
+		if c.Upstream.Interval <= 0 {
+			c.Upstream.Interval = 15 * time.Second
+		}
 	}
 	switch c.Policy.Lifecycle {
 	case "on_demand", "pool":
@@ -92,39 +106,35 @@ func (c *Config) Validate() error {
 // Server is a running Gateway.
 type Server struct {
 	cfg       Config
-	trans     transport.Transport
+	engine    EngineConfig
 	log       *slog.Logger
 	sched     Scheduler
 	billing   *biller
 	startedAt time.Time
 
 	mu        sync.Mutex
-	ln        transport.Listener
 	wsLn      *transport.WSListener
 	netLn     net.Listener
-	httpSrv   *http.Server
 	session   map[string]*Session
 	conns     map[transport.Conn]struct{}
 	closed    bool
 	closeCh   chan struct{}
 	pool      *pool
 	backends  []*Backend
+	local     *Backend
 	stateFile string
 }
 
 // New creates a Gateway.
-func New(cfg Config, trans transport.Transport, log *slog.Logger) (*Server, error) {
-	return NewWithState(cfg, trans, log, "")
+func New(cfg Config, log *slog.Logger) (*Server, error) {
+	return NewWithState(cfg, log, "")
 }
 
-// NewWithState is New plus a persisted admin state file (backends + policy).
-// An empty statePath keeps everything in memory only.
-func NewWithState(cfg Config, trans transport.Transport, log *slog.Logger, statePath string) (*Server, error) {
+// NewWithState is New plus a persisted admin state file (backends + policy +
+// engine). An empty statePath keeps everything in memory only.
+func NewWithState(cfg Config, log *slog.Logger, statePath string) (*Server, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
-	}
-	if trans == nil {
-		trans = transport.TCP{}
 	}
 	if log == nil {
 		log = slog.Default()
@@ -135,7 +145,7 @@ func NewWithState(cfg Config, trans transport.Transport, log *slog.Logger, state
 	}
 	g := &Server{
 		cfg:       cfg,
-		trans:     trans,
+		engine:    cfg.Engine,
 		log:       log,
 		sched:     sched,
 		billing:   newBiller(cfg.Billing, log),
@@ -147,6 +157,7 @@ func NewWithState(cfg Config, trans transport.Transport, log *slog.Logger, state
 	for _, bc := range cfg.Backends {
 		g.backends = append(g.backends, &Backend{cfg: bc})
 	}
+	g.rebuildLocal()
 	if statePath != "" {
 		g.loadState(statePath)
 	}
@@ -159,8 +170,48 @@ func NewWithState(cfg Config, trans transport.Transport, log *slog.Logger, state
 	return g, nil
 }
 
+// rebuildLocal installs (or removes) the synthetic local-engine backend from
+// the current EngineConfig. It must be called with no lock held.
+func (g *Server) rebuildLocal() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.rebuildLocalLocked(g.engine)
+}
+
+func (g *Server) rebuildLocalLocked(cfg EngineConfig) {
+	kept := g.backends[:0]
+	for _, b := range g.backends {
+		if !b.local {
+			kept = append(kept, b)
+		}
+	}
+	g.backends = kept
+	g.engine = cfg
+	g.local = nil
+	if !cfg.Enabled() {
+		return
+	}
+	b := &Backend{
+		cfg: BackendConfig{
+			Addr:        "local",
+			EngineType:  cfg.Type,
+			MaxSessions: cfg.MaxSessions,
+		},
+		local: true,
+	}
+	g.local = b
+	g.backends = append(g.backends, b)
+}
+
+// LocalEngine returns the effective local engine config.
+func (g *Server) LocalEngine() EngineConfig {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.engine
+}
+
 // ListenAndServe binds the configured address and serves until ctx is done.
-// One port serves both HTTP (console + admin API + WS) and raw TCP uci_net.
+// One port serves the HTTP console, the admin API and WS uci_net.
 func (g *Server) ListenAndServe(ctx context.Context) error {
 	return g.Serve(ctx)
 }
@@ -171,9 +222,6 @@ func (g *Server) Addr() string {
 	defer g.mu.Unlock()
 	if g.netLn != nil {
 		return g.netLn.Addr().String()
-	}
-	if g.ln != nil {
-		return g.ln.Addr().String()
 	}
 	return g.cfg.Listen
 }
@@ -186,7 +234,6 @@ func (g *Server) Close() error {
 		return nil
 	}
 	g.closed = true
-	ln := g.ln
 	netLn := g.netLn
 	sessions := make([]*Session, 0, len(g.session))
 	for _, s := range g.session {
@@ -199,9 +246,6 @@ func (g *Server) Close() error {
 	g.mu.Unlock()
 
 	close(g.closeCh)
-	if ln != nil {
-		_ = ln.Close()
-	}
 	if netLn != nil {
 		_ = netLn.Close()
 	}
@@ -233,13 +277,20 @@ func (g *Server) handleConn(ctx context.Context, conn transport.Conn) {
 		_ = sendError(conn, fmt.Sprintf("incompatible protocol %q", hello.Version))
 		return
 	}
+	if hello.Hops > g.CurrentPolicy().MaxHops {
+		_ = sendError(conn, fmt.Sprintf("hop limit exceeded (%d > %d)", hello.Hops, g.CurrentPolicy().MaxHops))
+		return
+	}
 
+	engineCfg := g.LocalEngine()
 	sessionID := protocol.NewID()
 	welcome := protocol.MustJSON(protocol.TypeWelcome, protocol.Welcome{
 		Version:      protocol.Version,
 		Server:       "gateway",
+		EngineType:   engineCfg.Type,
 		SessionID:    sessionID,
 		AuthRequired: g.cfg.Token != "",
+		Capacity:     engineCfg.MaxSessions,
 	})
 	welcome.SessionID = sessionID
 	if err := conn.WriteMessage(welcome); err != nil {
@@ -264,7 +315,7 @@ func (g *Server) handleConn(ctx context.Context, conn transport.Conn) {
 		_ = conn.WriteMessage(protocol.MustJSON(protocol.TypeAuthOK, protocol.AuthResult{OK: true}))
 	}
 
-	cur := newSession(g, sessionID, conn, hello.EngineType)
+	cur := newSession(g, sessionID, conn, hello.EngineType, hello.Hops)
 	defer func() {
 		if cur != nil {
 			cur.detach(conn)
@@ -341,25 +392,29 @@ func (g *Server) handleConn(ctx context.Context, conn transport.Conn) {
 
 // dialBackend picks a backend and opens a uci_net session to it. The returned
 // backendSession owns one reserved slot and must be closed.
-func (g *Server) dialBackend(ctx context.Context, engineType string, tries int) (*backendSession, error) {
+func (g *Server) dialBackend(ctx context.Context, engineType string, hops int) (*backendSession, error) {
 	if g.pool != nil {
 		if bs := g.pool.take(); bs != nil {
 			return bs, nil
 		}
 	}
-	if len(g.backends) == 0 {
+	g.mu.Lock()
+	all := append([]*Backend(nil), g.backends...)
+	sched := g.sched
+	g.mu.Unlock()
+	if len(all) == 0 {
 		return nil, errors.New("gateway: no backends configured")
 	}
 	var lastErr error
 	failed := map[*Backend]bool{}
-	for attempt := 0; attempt < len(g.backends); attempt++ {
-		candidates := make([]*Backend, 0, len(g.backends))
-		for _, b := range g.backends {
+	for attempt := 0; attempt < len(all); attempt++ {
+		candidates := make([]*Backend, 0, len(all))
+		for _, b := range all {
 			if !failed[b] {
 				candidates = append(candidates, b)
 			}
 		}
-		b := g.sched.Pick(candidates, engineType)
+		b := sched.Pick(candidates, engineType)
 		if b == nil {
 			break
 		}
@@ -367,7 +422,7 @@ func (g *Server) dialBackend(ctx context.Context, engineType string, tries int) 
 			failed[b] = true
 			continue
 		}
-		bs, err := g.dial(ctx, b, engineType)
+		bs, err := g.dial(ctx, b, engineType, hops)
 		if err != nil {
 			b.Release()
 			lastErr = err
@@ -382,16 +437,24 @@ func (g *Server) dialBackend(ctx context.Context, engineType string, tries int) 
 	return nil, errCapacity
 }
 
-func (g *Server) dial(ctx context.Context, b *Backend, engineType string) (*backendSession, error) {
-	if g.cfg.Policy.ShellPath != "" {
+func (g *Server) dial(ctx context.Context, b *Backend, engineType string, hops int) (*backendSession, error) {
+	if b.local {
+		client, err := g.spawnLocal(g.LocalEngine())
+		if err != nil {
+			return nil, err
+		}
+		return &backendSession{backend: b, client: client}, nil
+	}
+	if g.CurrentPolicy().ShellPath != "" {
 		return g.spawnShell(b)
 	}
 	dctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	client, err := remote.Dial(dctx, g.trans, b.cfg.Addr, remote.Config{
+	client, err := remote.Dial(dctx, transport.WS{}, b.cfg.Addr, remote.Config{
 		Client:     "gateway",
 		Token:      b.cfg.Token,
 		EngineType: engineType,
+		Hops:       hops + 1,
 	})
 	if err != nil {
 		return nil, err
@@ -408,7 +471,7 @@ func (g *Server) spawnShell(b *Backend) (*backendSession, error) {
 		args = append(args, "--token", b.cfg.Token)
 	}
 	eng, err := engine.Start(engine.Config{
-		Path:   g.cfg.Policy.ShellPath,
+		Path:   g.CurrentPolicy().ShellPath,
 		Args:   args,
 		Stderr: gatewayLogWriter{g.log},
 	})
@@ -440,15 +503,16 @@ func (w gatewayLogWriter) Write(p []byte) (int, error) {
 
 // openBackend honors the allocation policy: exclusive fails immediately when
 // all backends are full; queue/quota wait up to queue_timeout.
-func (g *Server) openBackend(ctx context.Context, engineType string) (*backendSession, error) {
-	bs, err := g.dialBackend(ctx, engineType, 0)
+func (g *Server) openBackend(ctx context.Context, engineType string, hops int) (*backendSession, error) {
+	policy := g.CurrentPolicy()
+	bs, err := g.dialBackend(ctx, engineType, hops)
 	if err == nil {
 		return bs, nil
 	}
-	if !errors.Is(err, errCapacity) || g.cfg.Policy.Allocation == "exclusive" {
+	if !errors.Is(err, errCapacity) || policy.Allocation == "exclusive" {
 		return nil, err
 	}
-	deadline := time.Now().Add(time.Duration(g.cfg.Policy.QueueTimeout) * time.Second)
+	deadline := time.Now().Add(time.Duration(policy.QueueTimeout) * time.Second)
 	for {
 		select {
 		case <-ctx.Done():
@@ -459,7 +523,7 @@ func (g *Server) openBackend(ctx context.Context, engineType string) (*backendSe
 			return nil, errCapacity
 		}
 		time.Sleep(100 * time.Millisecond)
-		if bs, err := g.dialBackend(ctx, engineType, 0); err == nil {
+		if bs, err := g.dialBackend(ctx, engineType, hops); err == nil {
 			return bs, nil
 		}
 	}

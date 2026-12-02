@@ -11,6 +11,18 @@ export interface BackendStatus {
   engine_type: string
   sessions: number
   available: boolean
+  local?: boolean
+  dynamic?: boolean
+}
+
+export interface EngineConfig {
+  path: string
+  type?: string
+  args?: string[]
+  env?: string[]
+  options?: Record<string, string>
+  max_sessions?: number
+  ready_timeout?: number
 }
 
 export interface Status {
@@ -40,8 +52,9 @@ export interface Policy {
 
 export interface Guide {
   ws_url: string
-  tcp_addr: string
   auth: boolean
+  engine_path?: string
+  engine_type?: string
   shell_cmds: Record<string, string>
   version: string
   init_cmd?: string

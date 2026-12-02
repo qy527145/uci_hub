@@ -1,5 +1,7 @@
-// Command uci_gateway is the standalone Gateway binary. It serves the web
-// console, the admin API and uci_net (WebSocket + raw TCP) on one port.
+// Command uci_gateway is the single server binary: one HTTP port serves the
+// web console, the admin API and WS uci_net. With an engine path configured it
+// also spawns engines (the retired node role); without one it is a pure
+// router. It may optionally register itself as compute of an upstream Gateway.
 package main
 
 import (
@@ -10,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"uci_hub/internal/config"
 	"uci_hub/internal/gateway"
@@ -18,23 +21,58 @@ import (
 
 func main() {
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	args := os.Args[1:]
+	if len(args) > 0 && args[0] == "init" {
+		runInit(args[1:])
+		return
+	}
+	if len(args) > 0 && (args[0] == "help" || args[0] == "-h" || args[0] == "--help") {
+		usage()
+		return
+	}
+	run(args, log)
+}
+
+func usage() {
+	fmt.Fprint(os.Stdout, `uci_gateway — console + uci_net server + optional compute
+
+usage:
+  uci_gateway [--config PATH] [--host HOST] [--port PORT] [--listen ADDR]
+              [--state PATH] [--engine-path PATH] [--engine-type NAME]
+              [--upstream URL]
+  uci_gateway init [--config PATH] [--host HOST] [--port PORT]
+                   [--engine-path PATH] [--engine-type NAME] [--engine-max N]
+                   [--token TOKEN] [--upstream URL]
+  uci_gateway version
+
+Without flags, the gateway reads the config written by 'uci_gateway init'
+(lookup order: --config, $UCI_HUB_GATEWAY_CONFIG,
+<UserConfigDir>/uci_hub/gateway.toml).
+
+Setting engine.path makes this process a compute server too. Leave it empty
+to run as a pure router.
+`)
+}
+
+func run(args []string, log *slog.Logger) {
 	fs := flag.NewFlagSet("uci_gateway", flag.ExitOnError)
-	configPath := fs.String("config", "", "path to gateway.toml")
+	configPath := fs.String("config", "", "path to gateway.toml (default: auto-discovered)")
 	host := fs.String("host", "0.0.0.0", "listen host")
-	port := fs.Int("port", 11717, "listen port (web console + admin API + uci_net)")
+	port := fs.Int("port", 11717, "listen port (console + admin API + WS uci_net)")
 	listen := fs.String("listen", "", "full listen address (overrides --host/--port)")
-	state := fs.String("state", "gateway-state.json", "admin state file (backends + policy)")
+	state := fs.String("state", "", "admin state file (default: derived from the config path)")
+	enginePath := fs.String("engine-path", "", "local UCI engine binary (enables compute)")
+	engineType := fs.String("engine-type", "", "engine type label for affinity")
+	upstream := fs.String("upstream", "", "upstream gateway URL to register with")
 	version := fs.Bool("version", false, "print version")
-	_ = fs.Parse(os.Args[1:])
+	_ = fs.Parse(args)
 	if *version {
 		fmt.Println(protocol.Agent + " (" + protocol.Version + ")")
 		return
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
-	cfg, err := config.LoadGateway(*configPath)
+	path := config.ResolveGatewayConfig(*configPath)
+	cfg, err := config.LoadGateway(path)
 	if err != nil {
 		fatal(log, err)
 	}
@@ -44,7 +82,24 @@ func main() {
 	} else if flagSet(fs, "host") || flagSet(fs, "port") {
 		cfg.Listen = fmt.Sprintf("%s:%d", *host, *port)
 	}
-	srv, err := gateway.NewWithState(cfg, nil, log, *state)
+	if *enginePath != "" {
+		cfg.Engine.Path = *enginePath
+	}
+	if *engineType != "" {
+		cfg.Engine.Type = *engineType
+	}
+	if *upstream != "" {
+		cfg.Upstream.URL = *upstream
+	}
+	statePath := *state
+	if statePath == "" {
+		statePath = config.DefaultStatePath(path)
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	srv, err := gateway.NewWithState(cfg, log, statePath)
 	if err != nil {
 		fatal(log, err)
 	}
@@ -52,6 +107,126 @@ func main() {
 		fatal(log, err)
 	}
 	_ = srv.Close()
+}
+
+// runInit writes the gateway config. Fields not passed are inherited from an
+// existing config at the same path, so init can be re-run to add an engine or
+// an upstream without retyping everything.
+func runInit(args []string) {
+	fs := flag.NewFlagSet("uci_gateway init", flag.ExitOnError)
+	configPath := fs.String("config", "", "path to write (default: auto-discovered)")
+	host := fs.String("host", "", "listen host")
+	port := fs.Int("port", 0, "listen port")
+	token := fs.String("token", "", "shared token for sessions and the admin API")
+	enginePath := fs.String("engine-path", "", "local UCI engine binary")
+	engineType := fs.String("engine-type", "", "engine type label")
+	engineMax := fs.Int("engine-max", 0, "max concurrent local engines (0 = unlimited)")
+	upstream := fs.String("upstream", "", "upstream gateway to register with")
+	upstreamToken := fs.String("upstream-token", "", "token presented to the upstream")
+	_ = fs.Parse(args)
+
+	path := *configPath
+	if path == "" {
+		path = config.ResolveGatewayConfig("")
+	}
+	if path == "" {
+		p, err := config.DefaultGatewayConfigPath()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "uci_gateway init:", err)
+			os.Exit(1)
+		}
+		path = p
+	}
+
+	cfg := gateway.DefaultConfig()
+	if _, err := os.Stat(path); err == nil {
+		if existing, err := config.LoadGateway(path); err == nil {
+			cfg = existing
+		}
+	}
+	if *host != "" || *port != 0 {
+		applyListen(&cfg.Listen, *host, *port)
+	}
+	if *token != "" {
+		cfg.Token = *token
+	}
+	if *enginePath != "" {
+		cfg.Engine.Path = *enginePath
+	}
+	if *engineType != "" {
+		cfg.Engine.Type = *engineType
+	}
+	if *engineMax != 0 {
+		cfg.Engine.MaxSessions = *engineMax
+	}
+	if *upstream != "" {
+		cfg.Upstream.URL = *upstream
+	}
+	if *upstreamToken != "" {
+		cfg.Upstream.Token = *upstreamToken
+	}
+	if cfg.Engine.Enabled() && cfg.Engine.MaxSessions == 0 {
+		// A home gateway left unlimited is a fork bomb waiting for a client.
+		cfg.Engine.MaxSessions = 4
+	}
+	if cfg.Upstream.Interval <= 0 {
+		cfg.Upstream.Interval = 15 * time.Second
+	}
+	if err := cfg.Validate(); err != nil {
+		fmt.Fprintln(os.Stderr, "uci_gateway init:", err)
+		os.Exit(2)
+	}
+	if err := config.WriteGatewayConfig(path, cfg); err != nil {
+		fmt.Fprintln(os.Stderr, "uci_gateway init:", err)
+		os.Exit(1)
+	}
+
+	fmt.Printf("wrote %s\n", path)
+	fmt.Printf("  listen = %s\n", cfg.Listen)
+	if cfg.Engine.Path != "" {
+		fmt.Printf("  engine = %s (%s, max %d)\n", cfg.Engine.Path, cfg.Engine.Type, cfg.Engine.MaxSessions)
+	} else {
+		fmt.Println("  engine = (none — routing only)")
+	}
+	if cfg.Upstream.URL != "" {
+		fmt.Printf("  upstream = %s\n", cfg.Upstream.URL)
+	}
+	fmt.Printf("  state = %s\n", config.DefaultStatePath(path))
+	if cfg.Token != "" {
+		fmt.Println("  token = <set>")
+	}
+	fmt.Println("launch the gateway with no arguments to use it.")
+}
+
+// applyListen merges --host/--port into an existing listen address.
+func applyListen(dst *string, host string, port int) {
+	curHost, curPort := "0.0.0.0", "11717"
+	if h, p, err := splitHostPort(*dst); err == nil {
+		curHost, curPort = h, p
+	}
+	if host != "" {
+		curHost = host
+	}
+	if port != 0 {
+		curPort = fmt.Sprint(port)
+	}
+	*dst = joinHostPort(curHost, curPort)
+}
+
+func splitHostPort(addr string) (string, string, error) {
+	for i := len(addr) - 1; i >= 0; i-- {
+		if addr[i] == ':' {
+			return addr[:i], addr[i+1:], nil
+		}
+	}
+	return addr, "", fmt.Errorf("no port")
+}
+
+func joinHostPort(host, port string) string {
+	if host == "" {
+		return ":" + port
+	}
+	return host + ":" + port
 }
 
 func flagSet(fs *flag.FlagSet, name string) bool {

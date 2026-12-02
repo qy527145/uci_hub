@@ -9,31 +9,25 @@ import (
 	"time"
 
 	"uci_hub/internal/gateway"
-	"uci_hub/internal/node"
 	"uci_hub/internal/shell"
 	"uci_hub/internal/testutil"
-	"uci_hub/internal/transport"
 	"uci_hub/internal/uci"
 )
 
-func startNode(t *testing.T) (addr string, stop func()) {
-	t.Helper()
-	cfg := node.DefaultConfig()
-	cfg.EnginePath = testutil.FakeEngine(t)
-	cfg.EngineType = "fakefish"
-	cfg.MaxSessions = 8
-	return testutil.StartNode(t, cfg)
-}
-
-// startGatewayAt starts a Gateway on an explicit address so a test can stop
-// it and bind a replacement to the same port.
-func startGatewayAt(t *testing.T, nodeAddr, listen string) (string, func()) {
+// startGatewayAt starts a Gateway with a local engine on an explicit address
+// so a test can stop it and bind a replacement to the same port.
+func startGatewayAt(t *testing.T, listen string) (string, func()) {
 	t.Helper()
 	cfg := gateway.DefaultConfig()
 	cfg.Listen = listen
-	cfg.Backends = []gateway.BackendConfig{{Addr: nodeAddr, EngineType: "fakefish"}}
+	cfg.Engine = gateway.EngineConfig{
+		Path:         testutil.FakeEngine(t),
+		Type:         "fakefish",
+		MaxSessions:  8,
+		ReadyTimeout: 5 * time.Second,
+	}
 	cfg.Policy.ResumeWindow = 3
-	srv, err := gateway.New(cfg, transport.TCP{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	srv, err := gateway.New(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatalf("new gateway: %v", err)
 	}
@@ -78,9 +72,7 @@ func runShell(t *testing.T, addr string) *shellProc {
 }
 
 func TestShellEndToEnd(t *testing.T) {
-	nodeAddr, stopNode := startNode(t)
-	defer stopNode()
-	gwAddr, stopGW := startGatewayAt(t, nodeAddr, "127.0.0.1:0")
+	gwAddr, stopGW := startGatewayAt(t, "127.0.0.1:0")
 	defer stopGW()
 
 	p := runShell(t, gwAddr)
@@ -118,11 +110,8 @@ func TestShellEndToEnd(t *testing.T) {
 }
 
 func TestShellReplaysAfterGatewayRestart(t *testing.T) {
-	nodeAddr, stopNode := startNode(t)
-	defer stopNode()
-
 	listen := testutil.FreeAddr(t)
-	gwAddr, stopGW := startGatewayAt(t, nodeAddr, listen)
+	gwAddr, stopGW := startGatewayAt(t, listen)
 
 	p := runShell(t, gwAddr)
 	write(t, p, "uci")
@@ -138,7 +127,7 @@ func TestShellReplaysAfterGatewayRestart(t *testing.T) {
 	// Restart the Gateway on the same address; its in-memory session table is
 	// gone, so the shell must replay its snapshot onto a fresh backend.
 	stopGW()
-	gwAddr2, stopGW2 := startGatewayAt(t, nodeAddr, listen)
+	gwAddr2, stopGW2 := startGatewayAt(t, listen)
 	defer stopGW2()
 	if gwAddr2 != listen {
 		t.Fatalf("replacement gateway bound %s, want %s", gwAddr2, listen)

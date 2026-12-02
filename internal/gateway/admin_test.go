@@ -21,7 +21,7 @@ func startAdminGateway(t *testing.T, stateFile string) (string, func()) {
 	t.Helper()
 	cfg := gateway.DefaultConfig()
 	cfg.Listen = "127.0.0.1:0"
-	srv, err := gateway.NewWithState(cfg, nil, testutil.DiscardLog(), stateFile)
+	srv, err := gateway.NewWithState(cfg, testutil.DiscardLog(), stateFile)
 	if err != nil {
 		t.Fatalf("new gateway: %v", err)
 	}

@@ -10,25 +10,25 @@
 - 产出 `internal/protocol` 的类型定义 + 编解码单测。
 - **协议是整个系统的唯一真源，定错后面全返工，先稳。**
 
-## 阶段 1：protocol + transport（TCP）
+## 阶段 1：protocol + transport（WebSocket）
 
-- 定帧格式、消息类型，写编解码单测。
-- 实现 TCP + 长度前缀分帧的 Transport。
+- 定消息类型，写编解码单测。
+- 实现 WS Transport：一条 WS 二进制帧承载一个 JSON 信封。
 - 验证：裸收发一条消息往返。
 
-## 阶段 2：node（算力服务器）
+## 阶段 2：本地引擎（原 node 角色）
 
 - 把前身 `Engine` 类用 Go 重写，但补齐：
   - 多行 `info` 正确按行分帧再打包；
   - `isready` 握手探活；
-  - 引擎崩溃重启；
+  - 引擎崩溃后由 gateway 的故障切换路径重建并重放；
   - `stop`/`quit` 生命周期。
 - 验证：`echo "uci\nisready\nquit"` 走 uci_net 管道，拿到真引擎的 `uciok/readyok`。
 
 ## 阶段 3：gateway（单后端直通）
 
-- 先不做池/路由，一个 session 直连一个 node，打通端到端。
-- 验证：Shell → Gateway → Node → 引擎，端到端跑通。
+- 先不做池/路由，一个 session 直连一个后端，打通端到端。
+- 验证：Shell → Gateway → 本地引擎，端到端跑通。
 
 ## 阶段 4：shell —— 第一个"能用"里程碑
 
@@ -51,7 +51,7 @@
 
 - 鉴权 token、配额、隔离、计费口径，作为中间件叠加，**不动核心**。
 - 处理 stdio 接缝的身份透传问题（见架构文档第 8 节）。
-- 算力服务器一键部署脚本完善。
+- 算力侧一键部署脚本完善（`scripts/install-gateway.sh`）。
 
 ---
 
@@ -61,7 +61,7 @@
 |--------|---------|
 | M1 协议 | 编解码单测过 |
 | M2 算力节点 | 管道拿到真引擎 uciok |
-| M3 端到端 | Shell→GW→Node 跑通 |
+| M3 端到端 | Shell→GW→引擎 跑通 |
 | **M4 能用** | **真实界面加载 Shell 跑完一局** |
 | M5 可靠 | 断网重连无缝恢复 |
 | M6 可扩 | 多算力机调度 + 级联 |

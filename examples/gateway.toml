@@ -1,25 +1,42 @@
-# gateway.toml — sessions, auth, scheduling, billing.
+# gateway.toml — console + admin API + WS uci_net, with optional local compute.
 role = "gateway"
 listen = "0.0.0.0:11717"
-# listen 是唯一端口：同时提供 Web 管理界面、管理 API、WebSocket uci_net
-# 和原生 TCP uci_net（按首字节分流）。
-#   界面:   http://HOST:11717/
-#   WS:     ws://HOST:11717/ucinet
-# 如需把 Web 单独放到别的端口，可额外设置 web_listen。
-# web_listen = "0.0.0.0:8080"
+# listen is the only port: the console, the admin API and WS uci_net all share
+# it.
+#   console: http://HOST:11717/
+#   WS:      ws://HOST:11717/ucinet
 token = ""
 
-# Downstream compute servers. A backend may be another Gateway (cascade).
-[[backends]]
-addr = "nodeA:1717"
-engine_type = "pikafish"
-weight = 2
-max_sessions = 4
+# Local engine. Leave [engine] out (or path = "") to run as a pure router.
+# With a path set this process spawns one engine per session — the retired
+# node role lives here now.
+[engine]
+path = ""                     # e.g. /usr/local/bin/pikafish
+type = ""                     # affinity label, e.g. pikafish
+max_sessions = 4              # 0 = unlimited (init defaults to 4)
+ready_timeout = "30s"
 
-[[backends]]
-addr = "nodeB:1717"
-engine_type = "stockfish"
-weight = 1
+[engine.options]
+# Threads = "8"
+# Hash = "1024"
+# EvalFile = "NNUE_PATH"
+
+# Downstream compute: another gateway (cascade) or a machine that registered
+# itself. A backend may also be reached through registration below.
+# [[backends]]
+# addr = "gwB:11717"
+# engine_type = "stockfish"
+# weight = 1
+# max_sessions = 4
+
+# Register this gateway as compute of an upstream gateway. Registration is an
+# optional background lease; failure to reach the upstream never affects local
+# serving. advertise_addr defaults to the first non-loopback address.
+[upstream]
+url = ""
+token = ""
+advertise_addr = ""
+interval = "15s"
 
 [policy]
 lifecycle = "on_demand"     # on_demand | pool
@@ -28,8 +45,8 @@ allocation = "exclusive"    # exclusive | queue | quota
 scheduler = "least_load"    # round_robin | least_load | affinity | weighted
 resume_window = "60s"
 queue_timeout = "30s"
-# shell_path = "/usr/local/bin/uci_shell"  # literal Shell_g backends (default: direct uci_net)
-
+max_hops = 1                # reject sessions that traversed more gateways
+# shell_path = "/usr/local/bin/uci_shell"  # literal Shell_g backends
 
 [billing]
 enabled = false

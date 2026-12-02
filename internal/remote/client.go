@@ -20,6 +20,7 @@ type Config struct {
 	Client       string // "shell" / "gateway"
 	Token        string
 	EngineType   string
+	Hops         int // gateways already traversed before this hop
 	PingInterval time.Duration
 	IdleTimeout  time.Duration
 	DialTimeout  time.Duration
@@ -79,6 +80,7 @@ func Dial(ctx context.Context, t transport.Transport, addr string, cfg Config) (
 		Version:    protocol.Version,
 		Client:     cfg.Client,
 		EngineType: cfg.EngineType,
+		Hops:       cfg.Hops,
 	})
 	if err := conn.WriteMessage(hello); err != nil {
 		conn.Close()

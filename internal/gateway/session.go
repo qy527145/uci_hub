@@ -24,6 +24,7 @@ type Session struct {
 	id       string
 	gateway  *Server
 	engineTy string
+	hops     int
 
 	mu       sync.Mutex
 	upstream transport.Conn
@@ -42,12 +43,13 @@ type Session struct {
 	openMu sync.Mutex
 }
 
-func newSession(g *Server, id string, conn transport.Conn, engineType string) *Session {
+func newSession(g *Server, id string, conn transport.Conn, engineType string, hops int) *Session {
 	now := time.Now()
 	return &Session{
 		id:       id,
 		gateway:  g,
 		engineTy: engineType,
+		hops:     hops,
 		upstream: conn,
 		tracker:  session.NewTracker(),
 		usage:    sessionUsage{createdAt: now, lastActive: now},
@@ -112,7 +114,7 @@ func (s *Session) ensureBackend(ctx context.Context) error {
 	}
 	s.mu.Unlock()
 
-	bs, err := s.gateway.openBackend(ctx, s.engineTy)
+	bs, err := s.gateway.openBackend(ctx, s.engineTy, s.hops)
 	if err != nil {
 		return err
 	}

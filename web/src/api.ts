@@ -1,4 +1,4 @@
-import type { BackendConfig, BackendStatus, BillingInfo, Guide, Policy, Status, TenantsInfo } from './types'
+import type { BackendConfig, BackendStatus, BillingInfo, EngineConfig, Guide, Policy, Status, TenantsInfo } from './types'
 
 const token = new URLSearchParams(location.search).get('token') ?? ''
 
@@ -45,6 +45,10 @@ export const api = {
       request<BackendConfig>('/api/backends', { method: 'POST', body: JSON.stringify(cfg) }),
     remove: (addr: string) =>
       request<{ removed: string }>(`/api/backends?addr=${encodeURIComponent(addr)}`, { method: 'DELETE' }),
+  },
+  engine: {
+    get: (signal?: AbortSignal) => request<EngineConfig>('/api/engine', undefined, signal),
+    set: (e: EngineConfig) => request<EngineConfig>('/api/engine', { method: 'PUT', body: JSON.stringify(e) }),
   },
   policy: {
     get: (signal?: AbortSignal) => request<Policy>('/api/policy', undefined, signal),

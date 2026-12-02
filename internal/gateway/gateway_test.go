@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"uci_hub/internal/gateway"
-	"uci_hub/internal/node"
 	"uci_hub/internal/protocol"
 	"uci_hub/internal/remote"
 	"uci_hub/internal/testutil"
@@ -19,7 +18,7 @@ import (
 
 func dial(t *testing.T, addr string) *remote.Client {
 	t.Helper()
-	c, err := remote.Dial(context.Background(), transport.TCP{}, addr, remote.Config{
+	c, err := remote.Dial(context.Background(), transport.WS{}, addr, remote.Config{
 		Client:       "shell",
 		PingInterval: time.Second,
 		IdleTimeout:  5 * time.Second,
@@ -31,14 +30,20 @@ func dial(t *testing.T, addr string) *remote.Client {
 	return c
 }
 
-func startNode(t *testing.T, enginePath string, extraEnv ...string) (string, func()) {
+// startEngineGateway starts a Gateway that spawns the fake engine locally. A
+// Gateway with engine.path set is exactly what the retired node profile was.
+func startEngineGateway(t *testing.T, enginePath string, extraEnv ...string) (string, func()) {
 	t.Helper()
-	cfg := node.DefaultConfig()
-	cfg.EnginePath = enginePath
-	cfg.EngineType = "fakefish"
-	cfg.EngineEnv = extraEnv
-	cfg.MaxSessions = 8
-	return testutil.StartNode(t, cfg)
+	cfg := gateway.DefaultConfig()
+	cfg.Engine = gateway.EngineConfig{
+		Path:         enginePath,
+		Type:         "fakefish",
+		MaxSessions:  8,
+		Env:          extraEnv,
+		ReadyTimeout: 5 * time.Second,
+	}
+	cfg.Policy.ResumeWindow = 2
+	return testutil.StartGateway(t, cfg)
 }
 
 func gatewayCfg(backends ...gateway.BackendConfig) gateway.Config {
@@ -50,10 +55,7 @@ func gatewayCfg(backends ...gateway.BackendConfig) gateway.Config {
 
 func TestGatewayPassthroughAndResume(t *testing.T) {
 	pidFile := filepath.Join(t.TempDir(), "pids")
-	nodeAddr, stopNode := startNode(t, testutil.FakeEngine(t), "FAKE_ENGINE_PIDFILE="+pidFile)
-	defer stopNode()
-
-	gwAddr, stopGW := testutil.StartGateway(t, gatewayCfg(gateway.BackendConfig{Addr: nodeAddr, EngineType: "fakefish"}))
+	gwAddr, stopGW := startEngineGateway(t, testutil.FakeEngine(t), "FAKE_ENGINE_PIDFILE="+pidFile)
 	defer stopGW()
 
 	a := dial(t, gwAddr)
@@ -75,8 +77,8 @@ func TestGatewayPassthroughAndResume(t *testing.T) {
 		t.Fatalf("engines started = %d, want 1", n)
 	}
 
-	// Simulate a network drop, then resume within the window. The backend
-	// (and its engine) must be retained.
+	// Simulate a network drop, then resume within the window. The engine must
+	// be retained.
 	sessionID := a.SessionID()
 	a.Kill()
 	b := dial(t, gwAddr)
@@ -99,7 +101,7 @@ func TestGatewayPassthroughAndResume(t *testing.T) {
 	}
 
 	// After the window expires the session is collected, and a replay must
-	// rebuild the position on a fresh backend.
+	// rebuild the position on a fresh engine.
 	lastSeq = b.LastSeq()
 	sessionID = b.SessionID()
 	b.Kill()
@@ -129,8 +131,8 @@ func TestGatewayPassthroughAndResume(t *testing.T) {
 func TestGatewayFailsOverBetweenBackends(t *testing.T) {
 	pid1 := filepath.Join(t.TempDir(), "pids1")
 	pid2 := filepath.Join(t.TempDir(), "pids2")
-	n1, stop1 := startNode(t, testutil.FakeEngine(t), "FAKE_ENGINE_PIDFILE="+pid1)
-	n2, stop2 := startNode(t, testutil.FakeEngine(t), "FAKE_ENGINE_PIDFILE="+pid2)
+	n1, stop1 := startEngineGateway(t, testutil.FakeEngine(t), "FAKE_ENGINE_PIDFILE="+pid1)
+	n2, stop2 := startEngineGateway(t, testutil.FakeEngine(t), "FAKE_ENGINE_PIDFILE="+pid2)
 	defer stop2()
 
 	gwAddr, stopGW := testutil.StartGateway(t, gatewayCfg(
@@ -159,7 +161,7 @@ func TestGatewayFailsOverBetweenBackends(t *testing.T) {
 				t.Fatalf("restored backend did not search: %q", line)
 			}
 			if testutil.CountLines(pid2) == 0 {
-				t.Fatal("failover did not use the second node")
+				t.Fatal("failover did not use the second backend")
 			}
 			return
 		}
@@ -169,15 +171,13 @@ func TestGatewayFailsOverBetweenBackends(t *testing.T) {
 
 func TestGatewayBillingRecordsUsage(t *testing.T) {
 	usageFile := filepath.Join(t.TempDir(), "usage.jsonl")
-	nodeAddr, stopNode := startNode(t, testutil.FakeEngine(t))
-	defer stopNode()
-
-	cfg := gatewayCfg(gateway.BackendConfig{Addr: nodeAddr, EngineType: "fakefish"})
+	cfg := gateway.DefaultConfig()
+	cfg.Engine = gateway.EngineConfig{Path: testutil.FakeEngine(t), Type: "fakefish", MaxSessions: 8}
 	cfg.Billing = gateway.BillingConfig{Enabled: true, Metering: "duration", File: usageFile}
-	gwAddr, stopGW := testutil.StartGateway(t, cfg)
-	defer stopGW()
+	addr, stop := testutil.StartGateway(t, cfg)
+	defer stop()
 
-	c := dial(t, gwAddr)
+	c := dial(t, addr)
 	c.Send("position startpos")
 	c.Send("go depth 1")
 	if _, ok := testutil.WaitLine(c.Lines(), 3*time.Second, uci.IsBestMove); !ok {
@@ -204,10 +204,7 @@ func contains(lines []string, want string) bool {
 }
 
 func TestGatewayCascade(t *testing.T) {
-	nodeAddr, stopNode := startNode(t, testutil.FakeEngine(t))
-	defer stopNode()
-
-	gwB, stopB := testutil.StartGateway(t, gatewayCfg(gateway.BackendConfig{Addr: nodeAddr, EngineType: "fakefish"}))
+	gwB, stopB := startEngineGateway(t, testutil.FakeEngine(t))
 	defer stopB()
 
 	// Gateway A's backend is Gateway B: the Shell-style cascade path.
@@ -234,10 +231,14 @@ func TestGatewayCascade(t *testing.T) {
 
 func TestGatewayPoolPrewarmsBackends(t *testing.T) {
 	pidFile := filepath.Join(t.TempDir(), "pids")
-	nodeAddr, stopNode := startNode(t, testutil.FakeEngine(t), "FAKE_ENGINE_PIDFILE="+pidFile)
-	defer stopNode()
-
-	cfg := gatewayCfg(gateway.BackendConfig{Addr: nodeAddr, EngineType: "fakefish"})
+	cfg := gateway.DefaultConfig()
+	cfg.Engine = gateway.EngineConfig{
+		Path:         testutil.FakeEngine(t),
+		Type:         "fakefish",
+		MaxSessions:  8,
+		Env:          []string{"FAKE_ENGINE_PIDFILE=" + pidFile},
+		ReadyTimeout: 5 * time.Second,
+	}
 	cfg.Policy.Lifecycle = "pool"
 	cfg.Policy.PoolSize = 1
 	gwAddr, stopGW := testutil.StartGateway(t, cfg)
@@ -281,5 +282,20 @@ func TestGatewayShellBackendSlot(t *testing.T) {
 	}
 	if _, ok := testutil.WaitLine(c.Lines(), 5*time.Second, uci.IsBestMove); !ok {
 		t.Fatal("no bestmove from stdio backend")
+	}
+}
+
+func TestGatewayRejectsHopLimit(t *testing.T) {
+	gwAddr, stopGW := testutil.StartGateway(t, gatewayCfg())
+	defer stopGW()
+
+	_, err := remote.Dial(context.Background(), transport.WS{}, gwAddr, remote.Config{
+		Client:       "gateway",
+		Hops:         2, // default max_hops is 1
+		PingInterval: time.Second,
+		IdleTimeout:  5 * time.Second,
+	})
+	if err == nil || !strings.Contains(err.Error(), "hop limit") {
+		t.Fatalf("err = %v, want hop limit rejection", err)
 	}
 }

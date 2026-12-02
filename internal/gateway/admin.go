@@ -19,6 +19,7 @@ import (
 type AdminConfig struct {
 	Backends []BackendConfig `json:"backends"`
 	Policy   PolicyConfig    `json:"policy"`
+	Engine   *EngineConfig   `json:"engine,omitempty"`
 }
 
 // loadState merges a previously saved state file into the config.
@@ -34,10 +35,16 @@ func (g *Server) loadState(path string) {
 		return
 	}
 	if len(st.Backends) > 0 {
-		g.backends = nil
+		remotes := make([]*Backend, 0, len(st.Backends))
 		for _, bc := range st.Backends {
-			g.backends = append(g.backends, &Backend{cfg: bc})
+			if bc.Addr == "" || bc.Addr == "local" {
+				continue
+			}
+			remotes = append(remotes, &Backend{cfg: bc})
 		}
+		g.mu.Lock()
+		g.backends = remotes
+		g.mu.Unlock()
 	}
 	if st.Policy.Scheduler != "" {
 		g.cfg.Policy.Scheduler = st.Policy.Scheduler
@@ -57,12 +64,27 @@ func (g *Server) loadState(path string) {
 	if st.Policy.ShellPath != "" {
 		g.cfg.Policy.ShellPath = st.Policy.ShellPath
 	}
+	if st.Policy.MaxHops > 0 {
+		g.cfg.Policy.MaxHops = st.Policy.MaxHops
+	}
+	if st.Engine != nil {
+		engine := *st.Engine
+		if err := engine.normalize(); err != nil {
+			g.log.Warn("gateway: bad engine in state file, keeping config", "err", err)
+		} else {
+			g.mu.Lock()
+			g.rebuildLocalLocked(engine)
+			g.mu.Unlock()
+		}
+	}
 	if sched, err := NewScheduler(g.cfg.Policy.Scheduler); err == nil {
 		g.sched = sched
 	}
 }
 
-// saveState persists the current admin-visible config.
+// saveState persists the current admin-visible config. The synthetic local
+// backend and lease-based registrations are deliberately excluded: both are
+// derived from live state and must not be resurrected after a restart.
 func (g *Server) saveState() {
 	if g.stateFile == "" {
 		return
@@ -73,7 +95,14 @@ func (g *Server) saveState() {
 		Policy:   g.cfg.Policy,
 	}
 	for _, b := range g.backends {
+		if b.local || b.dynamic {
+			continue
+		}
 		st.Backends = append(st.Backends, b.cfg)
+	}
+	if g.engine.Enabled() {
+		engine := g.engine
+		st.Engine = &engine
 	}
 	g.mu.Unlock()
 	data, err := json.MarshalIndent(st, "", "  ")
@@ -93,14 +122,28 @@ func (g *Server) AddBackend(cfg BackendConfig) error {
 	if cfg.Addr == "" {
 		return errors.New("addr is required")
 	}
+	if cfg.Addr == "local" {
+		return errors.New("addr \"local\" is reserved for the local engine")
+	}
+	removed := false
 	g.mu.Lock()
 	for _, b := range g.backends {
 		if b.cfg.Addr == cfg.Addr {
-			g.mu.Unlock()
-			return errors.New("backend already exists")
+			if !b.dynamic {
+				g.mu.Unlock()
+				return errors.New("backend already exists")
+			}
+			// Promote a registration to a static backend.
+			b.dynamic = false
+			b.expires = time.Time{}
+			b.cfg = cfg
+			removed = true
+			break
 		}
 	}
-	g.backends = append(g.backends, &Backend{cfg: cfg})
+	if !removed {
+		g.backends = append(g.backends, &Backend{cfg: cfg})
+	}
 	g.mu.Unlock()
 	g.saveState()
 	return nil
@@ -109,16 +152,39 @@ func (g *Server) AddBackend(cfg BackendConfig) error {
 // RemoveBackend drops a backend; sessions already bound to it are left alone
 // (they fail over naturally when it goes away).
 func (g *Server) RemoveBackend(addr string) error {
+	found := false
 	g.mu.Lock()
-	defer g.mu.Unlock()
 	for i, b := range g.backends {
 		if b.cfg.Addr == addr {
+			if b.local {
+				g.mu.Unlock()
+				return errors.New("the local engine is disabled by clearing engine.path")
+			}
 			g.backends = append(g.backends[:i], g.backends[i+1:]...)
-			g.saveState()
-			return nil
+			found = true
+			break
 		}
 	}
-	return errors.New("backend not found")
+	g.mu.Unlock()
+	if !found {
+		return errors.New("backend not found")
+	}
+	g.saveState()
+	return nil
+}
+
+// SetEngine enables, updates or disables the local engine at runtime. Existing
+// sessions keep the engine they are already bound to; new sessions use the new
+// configuration.
+func (g *Server) SetEngine(cfg EngineConfig) error {
+	if err := cfg.normalize(); err != nil {
+		return err
+	}
+	g.mu.Lock()
+	g.rebuildLocalLocked(cfg)
+	g.mu.Unlock()
+	g.saveState()
+	return nil
 }
 
 // SetPolicy hot-swaps the scheduling policy and rebuilds the scheduler.
@@ -146,6 +212,9 @@ func (g *Server) SetPolicy(p PolicyConfig) error {
 	}
 	if p.ShellPath != "" {
 		g.cfg.Policy.ShellPath = p.ShellPath
+	}
+	if p.MaxHops > 0 {
+		g.cfg.Policy.MaxHops = p.MaxHops
 	}
 	g.mu.Unlock()
 	if p.Scheduler != "" {
@@ -178,8 +247,10 @@ func (g *Server) registerAdminRoutes(mux *http.ServeMux) {
 	}
 	mux.HandleFunc("/api/status", wrap(g.apiStatus))
 	mux.HandleFunc("/api/backends", wrap(g.apiBackends))
+	mux.HandleFunc("/api/engine", wrap(g.apiEngine))
 	mux.HandleFunc("/api/policy", wrap(g.apiPolicy))
 	mux.HandleFunc("/api/guide", wrap(g.apiGuide))
+	mux.HandleFunc("/api/register", wrap(g.apiRegister))
 	mux.HandleFunc("/api/billing", wrap(g.apiBilling))
 	mux.HandleFunc("/api/tenants", wrap(g.apiTenants))
 }
@@ -194,6 +265,35 @@ func (g *Server) apiStatus(rw http.ResponseWriter, r *http.Request) {
 	writeJSON(rw, http.StatusOK, g.statusSnapshot())
 }
 
+// apiEngine reads or replaces the local engine configuration. Writing is
+// refused while no token is configured: an unauthenticated endpoint that
+// accepts an executable path is remote code execution by design.
+func (g *Server) apiEngine(rw http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		writeJSON(rw, http.StatusOK, g.LocalEngine())
+	case http.MethodPut:
+		if g.cfg.Token == "" {
+			writeJSON(rw, http.StatusForbidden, map[string]string{
+				"error": "set a token before managing the engine over the API",
+			})
+			return
+		}
+		var cfg EngineConfig
+		if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
+			writeJSON(rw, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		if err := g.SetEngine(cfg); err != nil {
+			writeJSON(rw, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(rw, http.StatusOK, g.LocalEngine())
+	default:
+		writeJSON(rw, http.StatusMethodNotAllowed, nil)
+	}
+}
+
 func (g *Server) apiBackends(rw http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
@@ -205,6 +305,8 @@ func (g *Server) apiBackends(rw http.ResponseWriter, r *http.Request) {
 				EngineType: b.EngineType(),
 				Sessions:   b.Load(),
 				Available:  b.Available(),
+				Local:      b.Local(),
+				Dynamic:    b.Dynamic(),
 			})
 		}
 		g.mu.Unlock()
@@ -290,10 +392,12 @@ func (g *Server) apiGuide(rw http.ResponseWriter, r *http.Request) {
 	}
 	host := r.Host
 	wsURL := scheme + "://" + host + transport.DefaultWSPath
+	engine := g.LocalEngine()
 	writeJSON(rw, http.StatusOK, map[string]any{
-		"ws_url":   wsURL,
-		"tcp_addr": g.Addr(),
-		"auth":     g.cfg.Token != "",
+		"ws_url":      wsURL,
+		"auth":        g.cfg.Token != "",
+		"engine_path": engine.Path,
+		"engine_type": engine.Type,
 		"shell_cmds": map[string]string{
 			"macos":   "./uci_shell --addr " + wsURL,
 			"linux":   "./uci_shell --addr " + wsURL,

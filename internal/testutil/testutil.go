@@ -15,8 +15,6 @@ import (
 	"time"
 
 	"uci_hub/internal/gateway"
-	"uci_hub/internal/node"
-	"uci_hub/internal/transport"
 )
 
 // fakeEngineSrc is a minimal UCI engine. It answers the handshake, tracks the
@@ -70,36 +68,12 @@ func DiscardLog() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
 }
 
-// StartNode starts a Node on 127.0.0.1:0 and returns its address and a stop
-// function.
-func StartNode(t testing.TB, cfg node.Config) (string, func()) {
-	t.Helper()
-	cfg.Listen = "127.0.0.1:0"
-	srv, err := node.New(cfg, transport.TCP{}, DiscardLog())
-	if err != nil {
-		t.Fatalf("testutil: new node: %v", err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		_ = srv.ListenAndServe(ctx)
-		close(done)
-	}()
-	addr := waitAddr(t, srv.Addr)
-	stop := func() {
-		cancel()
-		_ = srv.Close()
-		<-done
-	}
-	return addr, stop
-}
-
 // StartGateway starts a Gateway on 127.0.0.1:0 and returns its address and a
 // stop function.
 func StartGateway(t testing.TB, cfg gateway.Config) (string, func()) {
 	t.Helper()
 	cfg.Listen = "127.0.0.1:0"
-	srv, err := gateway.New(cfg, transport.TCP{}, DiscardLog())
+	srv, err := gateway.New(cfg, DiscardLog())
 	if err != nil {
 		t.Fatalf("testutil: new gateway: %v", err)
 	}

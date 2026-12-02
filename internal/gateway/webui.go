@@ -1,118 +1,52 @@
-// Single-port serving for the Gateway. By default one TCP port carries both
-// HTTP (React console, admin API, WS uci_net upgrade) and raw TCP uci_net.
-// The first byte decides routing: a raw uci_net frame always starts with 0x00
-// (high byte of a big-endian uint32 length ≤ 16 MiB), while every HTTP method
-// starts with an ASCII letter.
+// Single-port serving for the Gateway. One HTTP server carries the React
+// console, the admin API and the WS uci_net endpoint; there is no raw TCP
+// transport any more, so no first-byte sniffing is needed.
 package gateway
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"net"
 	"net/http"
 	"os"
 	"strings"
-	"sync"
 	"time"
 
 	"uci_hub/internal/protocol"
 	"uci_hub/internal/transport"
 )
 
-// Serve binds cfg.Listen and serves the combined HTTP + raw-TCP port. It
-// blocks until ctx ends or Close is called.
+// Serve binds cfg.Listen and serves the console, admin API and WS uci_net.
+// It blocks until ctx ends or Close is called.
 func (g *Server) Serve(ctx context.Context) error {
 	ln, err := net.Listen("tcp", g.cfg.Listen)
 	if err != nil {
 		return err
 	}
+	wl := transport.NewWSListener(ln.Addr())
 	g.mu.Lock()
 	g.netLn = ln
-	g.wsLn = transport.NewWSListener(ln.Addr())
-	wsLn := g.wsLn
+	g.wsLn = wl
 	g.mu.Unlock()
-	return g.serve(ctx, ln, wsLn)
-}
 
-// ServeHTTP binds addr for a web-only listener (used when web_listen is set
-// in addition to the combined port). It serves only HTTP + WS, no raw TCP.
-func (g *Server) ServeHTTP(ctx context.Context, addr string) error {
-	ln, err := net.Listen("tcp", addr)
-	if err != nil {
-		return err
-	}
-	wsLn := transport.NewWSListener(ln.Addr())
+	srv := g.httpServer(wl)
+	go func() { _ = srv.Serve(ln) }()
+	go func() {
+		for c := range wsConnIter(wl) {
+			g.serveConn(ctx, c)
+		}
+	}()
+	go g.registrationLoop(ctx)
+	go g.sweepLoop(ctx)
+
 	g.mu.Lock()
-	if g.wsLn == nil {
-		g.wsLn = wsLn
-	}
+	engine := g.engine
+	backendCount := len(g.backends)
+	policy := g.cfg.Policy
 	g.mu.Unlock()
-	httpLn := newChanListener(ln.Addr())
-	srv := g.httpServer()
-	go func() { _ = srv.Serve(httpLn) }()
-	go func() {
-		for c := range wsConnIter(wsLn) {
-			g.serveConn(ctx, c)
-		}
-	}()
-	go func() {
-		for {
-			raw, err := ln.Accept()
-			if err != nil {
-				httpLn.close()
-				return
-			}
-			httpLn.deliver(raw)
-		}
-	}()
-	select {
-	case <-ctx.Done():
-	case <-g.closeCh:
-	}
-	_ = ln.Close()
-	shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	_ = srv.Shutdown(shutCtx)
-	return nil
-}
-
-// serve runs the combined accept-and-sniff loop on ln.
-func (g *Server) serve(ctx context.Context, ln net.Listener, wsLn *transport.WSListener) error {
-	g.log.Info("gateway listening", "addr", ln.Addr().String(), "backends", len(g.backends),
-		"lifecycle", g.cfg.Policy.Lifecycle, "scheduler", g.cfg.Policy.Scheduler)
-
-	httpLn := newChanListener(ln.Addr())
-	srv := g.httpServer()
-	go func() { _ = srv.Serve(httpLn) }()
-	go func() {
-		for c := range wsConnIter(wsLn) {
-			g.serveConn(ctx, c)
-		}
-	}()
-
-	go func() {
-		for {
-			raw, err := ln.Accept()
-			if err != nil {
-				httpLn.close()
-				return
-			}
-			go func(raw net.Conn) {
-				br := bufio.NewReaderSize(raw, 64<<10)
-				b, err := br.Peek(1)
-				if err != nil {
-					_ = raw.Close()
-					return
-				}
-				if b[0] == 0x00 {
-					g.serveConn(ctx, transport.NewRawConn(br, raw))
-					return
-				}
-				httpLn.deliver(brConn{nc: raw, br: br})
-			}(raw)
-		}
-	}()
+	g.log.Info("gateway listening", "addr", ln.Addr().String(),
+		"backends", backendCount, "engine", engine.Path, "engine_type", engine.Type,
+		"lifecycle", policy.Lifecycle, "scheduler", policy.Scheduler)
 
 	select {
 	case <-ctx.Done():
@@ -156,10 +90,10 @@ func wsConnIter(l *transport.WSListener) <-chan transport.Conn {
 }
 
 // httpServer builds the mux: WS endpoint, admin API, dashboard.
-func (g *Server) httpServer() *http.Server {
+func (g *Server) httpServer(wl *transport.WSListener) *http.Server {
 	mux := http.NewServeMux()
 	mux.HandleFunc(transport.DefaultWSPath, func(rw http.ResponseWriter, r *http.Request) {
-		transport.AcceptWS(rw, r, g.wsListener())
+		transport.AcceptWS(rw, r, wl)
 	})
 	g.registerAdminRoutes(mux)
 	// Client binaries for the onboarding page: served from ./downloads (or
@@ -182,71 +116,6 @@ func (g *Server) httpServer() *http.Server {
 	})
 	return &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 }
-
-func (g *Server) wsListener() *transport.WSListener {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.wsLn
-}
-
-// --- chanListener -----------------------------------------------------------
-
-// chanListener is a net.Listener backed by a channel; it feeds pre-peeked
-// connections to the HTTP server.
-type chanListener struct {
-	ch   chan net.Conn
-	once sync.Once
-	done chan struct{}
-	addr net.Addr
-}
-
-func newChanListener(addr net.Addr) *chanListener {
-	return &chanListener{ch: make(chan net.Conn, 64), done: make(chan struct{}), addr: addr}
-}
-
-func (l *chanListener) deliver(c net.Conn) {
-	select {
-	case l.ch <- c:
-	case <-l.done:
-		_ = c.Close()
-	}
-}
-
-func (l *chanListener) Accept() (net.Conn, error) {
-	select {
-	case c, ok := <-l.ch:
-		if !ok {
-			return nil, net.ErrClosed
-		}
-		return c, nil
-	case <-l.done:
-		return nil, net.ErrClosed
-	}
-}
-
-func (l *chanListener) close() { l.once.Do(func() { close(l.done) }) }
-func (l *chanListener) Close() error {
-	l.close()
-	return nil
-}
-func (l *chanListener) Addr() net.Addr { return l.addr }
-
-// --- brConn -----------------------------------------------------------------
-
-// brConn replays buffered (peeked) bytes back to the HTTP server.
-type brConn struct {
-	nc net.Conn
-	br *bufio.Reader
-}
-
-func (c brConn) Read(p []byte) (int, error)         { return c.br.Read(p) }
-func (c brConn) Write(p []byte) (int, error)        { return c.nc.Write(p) }
-func (c brConn) Close() error                       { return c.nc.Close() }
-func (c brConn) LocalAddr() net.Addr                { return c.nc.LocalAddr() }
-func (c brConn) RemoteAddr() net.Addr               { return c.nc.RemoteAddr() }
-func (c brConn) SetDeadline(t time.Time) error      { return c.nc.SetDeadline(t) }
-func (c brConn) SetReadDeadline(t time.Time) error  { return c.nc.SetReadDeadline(t) }
-func (c brConn) SetWriteDeadline(t time.Time) error { return c.nc.SetWriteDeadline(t) }
 
 // --- auth / status ----------------------------------------------------------
 
@@ -293,6 +162,8 @@ type BackendStatus struct {
 	EngineType string `json:"engine_type"`
 	Sessions   int    `json:"sessions"`
 	Available  bool   `json:"available"`
+	Local      bool   `json:"local,omitempty"`
+	Dynamic    bool   `json:"dynamic,omitempty"`
 }
 
 func (g *Server) statusSnapshot() StatusSnapshot {
@@ -301,6 +172,7 @@ func (g *Server) statusSnapshot() StatusSnapshot {
 	for _, s := range g.session {
 		sessions = append(sessions, s)
 	}
+	backends := append([]*Backend(nil), g.backends...)
 	g.mu.Unlock()
 
 	snap := StatusSnapshot{
@@ -321,12 +193,14 @@ func (g *Server) statusSnapshot() StatusSnapshot {
 		})
 		s.mu.Unlock()
 	}
-	for _, b := range g.backends {
+	for _, b := range backends {
 		snap.Backends = append(snap.Backends, BackendStatus{
 			Addr:       b.Addr(),
 			EngineType: b.EngineType(),
 			Sessions:   b.Load(),
 			Available:  b.Available(),
+			Local:      b.Local(),
+			Dynamic:    b.Dynamic(),
 		})
 	}
 	return snap

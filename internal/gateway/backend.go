@@ -5,6 +5,7 @@ import (
 	"math/rand"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // BackendConfig is one downstream compute server (or downstream Gateway, for
@@ -27,6 +28,10 @@ type PolicyConfig struct {
 	Scheduler    string `json:"scheduler"`
 	ResumeWindow int64  `json:"resume_window"` // seconds, resolved at load time
 	QueueTimeout int64  `json:"queue_timeout"` // seconds
+	// MaxHops bounds how many Gateways a session may traverse. Registration
+	// makes loops a configuration accident rather than a typo, so the limit
+	// is enforced on HELLO rather than trusted to the operator.
+	MaxHops int `json:"max_hops,omitempty"`
 	// ShellPath, when set, makes the Gateway realize the documented
 	// "backend = a group of Shell_g" shape literally: instead of dialing
 	// uci_net directly, it spawns this binary as `shell --addr <backend>`
@@ -41,13 +46,50 @@ type BillingConfig struct {
 	File     string
 }
 
-// Backend is the Gateway's view of one downstream peer.
+// UpstreamConfig makes this Gateway register itself as a compute backend of
+// another Gateway. Registration is a background lease: failing to reach the
+// upstream never affects local serving.
+type UpstreamConfig struct {
+	URL           string        `json:"url" toml:"url"`
+	Token         string        `json:"token,omitempty" toml:"token"`
+	AdvertiseAddr string        `json:"advertise_addr,omitempty" toml:"advertise_addr"`
+	Interval      time.Duration `json:"interval,omitempty" toml:"-"`
+}
+
+// Registration is the JSON body a compute Gateway POSTs to an upstream's
+// /api/register endpoint.
+type Registration struct {
+	Addr       string `json:"addr"`
+	EngineType string `json:"engine_type,omitempty"`
+	Capacity   int    `json:"capacity,omitempty"`
+	Version    string `json:"version,omitempty"`
+	TTLSeconds int    `json:"ttl_seconds,omitempty"`
+}
+
+// Backend is the Gateway's view of one compute source: a local engine process
+// (Addr "local"), a statically configured downstream Gateway, or one that
+// registered itself at runtime.
 type Backend struct {
 	cfg BackendConfig
+
+	// local marks the synthetic backend backed by an engine process spawned
+	// by this Gateway. It is never persisted.
+	local bool
+	// dynamic marks a backend learned through registration. It is dropped
+	// when its lease expires and is never persisted.
+	dynamic  bool
+	lastSeen time.Time
+	expires  time.Time
 
 	mu       sync.Mutex
 	sessions int
 }
+
+// Local reports whether this backend spawns engines in-process.
+func (b *Backend) Local() bool { return b.local }
+
+// Dynamic reports whether this backend arrived through registration.
+func (b *Backend) Dynamic() bool { return b.dynamic }
 
 // Addr returns the peer address.
 func (b *Backend) Addr() string { return b.cfg.Addr }

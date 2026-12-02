@@ -1,12 +1,17 @@
 import { useEffect, useState } from 'react'
 import { api } from '../api'
 import { Badge, Button, Card, CapacityGrid, EmptyRow, Field, Input, Modal, Table, Td, useToast } from '../ui'
-import type { BackendConfig, BackendStatus } from '../types'
+import type { BackendConfig, BackendStatus, EngineConfig } from '../types'
+
+const emptyEngine: EngineConfig = { path: '', type: '', max_sessions: 4 }
 
 export default function Backends() {
   const [list, setList] = useState<BackendStatus[]>([])
+  const [engine, setEngine] = useState<EngineConfig>(emptyEngine)
   const [open, setOpen] = useState(false)
+  const [engineOpen, setEngineOpen] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [engineSaving, setEngineSaving] = useState(false)
   const [form, setForm] = useState<BackendConfig & { weightStr: string; maxStr: string }>({
     addr: '',
     engine_type: 'pikafish',
@@ -16,12 +21,18 @@ export default function Backends() {
     weightStr: '1',
     maxStr: '0',
   })
+  const [engineForm, setEngineForm] = useState<EngineConfig>(emptyEngine)
   const toast = useToast()
 
   const load = (signal?: AbortSignal) =>
-    api.backends.list(signal).then(setList).catch((e: unknown) => {
-      if (e instanceof DOMException && e.name === 'AbortError') return
-    })
+    Promise.all([api.backends.list(signal), api.engine.get(signal)])
+      .then(([l, e]) => {
+        setList(l)
+        setEngine(e ?? emptyEngine)
+      })
+      .catch((e: unknown) => {
+        if (e instanceof DOMException && e.name === 'AbortError') return
+      })
   useEffect(() => {
     let ctrl = new AbortController()
     let t: ReturnType<typeof setInterval>
@@ -70,28 +81,89 @@ export default function Backends() {
     }
   }
 
+  const openEngine = () => {
+    setEngineForm({ ...emptyEngine, ...engine })
+    setEngineOpen(true)
+  }
+
+  const submitEngine = async () => {
+    setEngineSaving(true)
+    try {
+      const saved = await api.engine.set({
+        ...engineForm,
+        path: engineForm.path?.trim() ?? '',
+        type: engineForm.type?.trim() || undefined,
+        max_sessions: Number(engineForm.max_sessions) || 0,
+      })
+      setEngine(saved)
+      toast.show(saved.path ? '本地引擎已保存' : '本地引擎已关闭')
+      setEngineOpen(false)
+      load()
+    } catch (e) {
+      toast.show(e instanceof Error ? e.message : '保存失败', 'clay')
+    } finally {
+      setEngineSaving(false)
+    }
+  }
+
   return (
     <div style={{ display: 'grid', gap: 18 }}>
       <Card
+        title="本地引擎"
+        subtitle="设置引擎路径后，本 Gateway 每会话启动一个真实引擎；留空则只做调度。"
+        actions={
+          <Button onClick={openEngine}>{engine.path ? '修改引擎' : '配置引擎'}</Button>
+        }
+      >
+        {engine.path ? (
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 18 }}>
+            <Field label="引擎路径">
+              <code style={{ fontFamily: 'var(--mono)', fontSize: '0.78rem', color: 'var(--brass-hi)', wordBreak: 'break-all' }}>
+                {engine.path}
+              </code>
+            </Field>
+            <Field label="引擎类型">
+              <span style={{ fontSize: '0.8rem' }}>{engine.type || '—'}</span>
+            </Field>
+            <Field label="并发上限">
+              <span style={{ fontSize: '0.8rem' }}>{engine.max_sessions ? engine.max_sessions : '不限'}</span>
+            </Field>
+          </div>
+        ) : (
+          <p style={{ fontSize: '0.8rem', color: 'var(--slate)' }}>
+            未配置本地引擎，本 Gateway 不 spawn 进程，只把会话路由到下游后端。
+          </p>
+        )}
+      </Card>
+
+      <Card
         title="算力后端"
-        subtitle="下游 Node 或 Gateway。修改立即生效并持久化到状态文件。"
+        subtitle="下游 Gateway，或通过注册自动加入的算力节点。修改立即生效并持久化。"
         actions={<Button variant="primary" onClick={() => setOpen(true)}>+ 添加后端</Button>}
       >
-        <Table headers={['地址', '引擎类型', '容量', '会话', '状态', '操作']}>
+        <Table headers={['地址', '来源', '引擎类型', '容量', '状态', '操作']}>
           {list.length === 0 ? (
-            <EmptyRow colSpan={6} text="尚无后端 — 点击「添加后端」接入第一台算力服务器" />
+            <EmptyRow colSpan={6} text="尚无后端 — 配置本地引擎，或添加另一台 Gateway" />
           ) : (
             list.map((b) => (
               <tr key={b.addr}>
                 <Td mono>{b.addr}</Td>
+                <Td>
+                  {b.local ? (
+                    <Badge tone="brass">本地引擎</Badge>
+                  ) : b.dynamic ? (
+                    <Badge tone="amber">注册</Badge>
+                  ) : (
+                    <Badge tone="slate">静态</Badge>
+                  )}
+                </Td>
                 <Td>{b.engine_type || '—'}</Td>
                 <Td>
                   <CapacityGrid used={b.sessions} />
                 </Td>
-                <Td mono>{b.sessions}</Td>
                 <Td>{b.available ? <Badge tone="baize">可用</Badge> : <Badge tone="clay">满载</Badge>}</Td>
                 <Td>
-                  <Button variant="danger" onClick={() => remove(b.addr)}>
+                  <Button variant="danger" disabled={b.local} onClick={() => remove(b.addr)}>
                     移除
                   </Button>
                 </Td>
@@ -138,6 +210,45 @@ export default function Backends() {
             <Button onClick={() => setOpen(false)}>取消</Button>
             <Button variant="primary" onClick={submit} disabled={saving}>
               {saving ? '添加中…' : '添加'}
+            </Button>
+          </div>
+        </div>
+      </Modal>
+
+      <Modal open={engineOpen} title="本地引擎" onClose={() => setEngineOpen(false)}>
+        <div style={{ display: 'grid', gap: 14 }}>
+          <Field label="引擎路径" hint="留空即关闭本地算力">
+            <Input
+              autoFocus
+              placeholder="/usr/local/bin/pikafish"
+              value={engineForm.path ?? ''}
+              onChange={(e) => setEngineForm({ ...engineForm, path: e.target.value })}
+            />
+          </Field>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+            <Field label="引擎类型">
+              <Input
+                placeholder="pikafish"
+                value={engineForm.type ?? ''}
+                onChange={(e) => setEngineForm({ ...engineForm, type: e.target.value })}
+              />
+            </Field>
+            <Field label="并发上限" hint="0 表示不限制">
+              <Input
+                value={String(engineForm.max_sessions ?? 0)}
+                onChange={(e) => setEngineForm({ ...engineForm, max_sessions: Number(e.target.value) || 0 })}
+                inputMode="numeric"
+              />
+            </Field>
+          </div>
+          <p style={{ fontSize: '0.72rem', color: 'var(--slate)' }}>
+            运行时修改引擎路径需要先设置 token：这个接口等于远程执行任意程序，未鉴权时会被拒绝。
+            已有会话不会被中断，新会话使用新引擎。
+          </p>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 4 }}>
+            <Button onClick={() => setEngineOpen(false)}>取消</Button>
+            <Button variant="primary" onClick={submitEngine} disabled={engineSaving}>
+              {engineSaving ? '保存中…' : '保存'}
             </Button>
           </div>
         </div>

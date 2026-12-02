@@ -2,41 +2,41 @@
 
 > `uci_net` 是承载 UCI 语义的网络标准协议。UCI 本身是面向 stdio 的行协议；`uci_net` 给它加上分帧、会话、重连、用量上报。
 >
-> **本文件是草案（DRAFT），尚未定稿。** 字段会在实现 node / shell 的过程中收敛。本项目唯一的真源是最终实现的 `internal/protocol`；这里是它的设计说明。
+> **本文件是草案（DRAFT），尚未定稿。** 字段会在实现 shell / gateway 的过程中收敛。本项目唯一的真源是最终实现的 `internal/protocol`；这里是它的设计说明。
 
 ---
 
 ## 1. 设计原则
 
-1. **严格单向 C/S**：uci_net 客户端只有 Shell，服务端只有 Gateway/Node。不是对等协议。
-2. **UCI 负载保持原样行文本**：UCI 命令/输出仍是行文本，只是被封进消息。Node 解包后能原样喂给任何标准 UCI 引擎——呼应"不实现引擎，只按 UCI 标准接入"。
+1. **严格单向 C/S**：uci_net 客户端只有 Shell，服务端只有 Gateway。不是对等协议。
+2. **UCI 负载保持原样行文本**：UCI 命令/输出仍是行文本，只是被封进消息。Gateway 解包后能原样喂给任何标准 UCI 引擎——呼应"不实现引擎，只按 UCI 标准接入"。
 3. **编码统一 UTF-8**：不再用 `gbk`。
-4. **分帧明确**：长度前缀分帧，杜绝粘包/截断。
+4. **分帧明确**：WebSocket 二进制帧天然分帧，一条 WS 消息承载一个 JSON 信封，不需要长度前缀。
 5. **为未来留口**：保留 `session_id` / 多路复用字段，当前实现可只跑一条会话一连接，但协议不锁死。
 
 ---
 
 ## 2. 传输层（Transport）
 
-可插拔。先实现 **TCP + 长度前缀分帧**，预留 WebSocket / gRPC-stream / QUIC。
+**只保留 WebSocket**（`ws://` / `wss://`）。原始 TCP 与长度前缀分帧已删除：
 
-- 公网穿透：配合 ngrok / frp 等把 node 或 gateway 端口映射出去（沿用前身做法）。
-- 将来 Web 界面可能需要 WebSocket，故 Transport 做成接口。
+- 一条 WS 二进制消息 = 一个 JSON `Message`，边界由 WS 自己保证。
+- 地址可省略协议前缀，`HOST:PORT` 按 `ws://HOST:PORT` 处理。
+- 公网穿透：配合 ngrok / frp 等把 gateway 端口映射出去（沿用前身做法）。
 
 ---
 
 ## 3. 帧结构（Frame）
 
 ```
-+----------------+------------------+
-| length (uint32)| payload (length) |
-+----------------+------------------+
+WebSocket binary message
+└── payload: 一个 JSON 编码的 Message
 ```
 
-- `length`：大端 uint32，payload 字节数。
-- `payload`：一条消息的序列化字节（见下）。
+- 没有 `length` 前缀：WS 帧边界即是消息边界。
+- 单条消息上限 `protocol.MaxPayload`（16 MiB），超过即断开。
 
-> 编码格式先用 **JSON**（控制消息）+ 原始行文本（UCI 负载）。稳定后再评估是否换 protobuf/msgpack。先不过早优化。
+> 编码格式用 **JSON**（控制消息）+ JSON 字符串（UCI 负载，保留原始行文本）。稳定后再评估是否换 protobuf/msgpack。
 
 ---
 
@@ -83,7 +83,7 @@
 
 | type | 方向 | 说明 |
 |------|------|------|
-| `PING` / `PONG` | 双向 | 保活探测（替代前身裸 TCP keepalive 的脆弱设置） |
+| `PING` / `PONG` | 双向 | 保活探测（替代裸 TCP keepalive 的脆弱设置） |
 | `CLOSE` | 双向 | 优雅关闭会话 |
 | `ERROR` | S→C | 错误上报（后端崩溃、容量不足、鉴权失效等） |
 
@@ -102,7 +102,7 @@
 |------|------|------|
 | `USAGE` | 内部 | 会话级用量埋点：思考时长、`go`/`bestmove` 次数、算力占用时间 |
 
-> 计费数据 Gateway 自己就能从 `UCI_IN`/`UCI_OUT` 流里采集，不依赖 Node 上报。`USAGE` 主要是 Gateway 内部累计/落库的消息形态。
+> 计费数据 Gateway 自己就能从 `UCI_IN`/`UCI_OUT` 流里采集，不依赖下游上报。`USAGE` 主要是 Gateway 内部累计/落库的消息形态。
 
 ---
 
@@ -124,7 +124,7 @@
 
 ## 7. 保活与超时
 
-- 用 `PING`/`PONG` 做应用层保活，取代前身里脆弱、平台相关的 TCP keepalive socket 选项。
+- 用 `PING`/`PONG` 做应用层保活，取代脆弱、平台相关的 TCP keepalive socket 选项。
 - 保留窗口（会话断线后后端保留时长）由 Gateway 配置，默认值待定（建议 30~60s 起）。
 
 ---

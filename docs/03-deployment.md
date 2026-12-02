@@ -1,101 +1,128 @@
 # 部署与配置
 
-> 算力服务器定位是"傻、可批量铺开"，部署摩擦必须接近零。本文件记录部署形态与配置草案。
+> 算力侧定位是"简单、可批量铺开"，部署摩擦必须接近零。本文件记录部署形态与配置。
 
 ---
 
 ## 1. 部署形态
 
-一份核心二进制 `uci_hub`，靠 profile（子命令 + 配置）区分角色：
+两个二进制，两个角色：
 
-- `uci_shell`：用户侧或 Gateway 内部的空壳客户端。
-- `uci_hub node`：算力服务器。
-- `uci_gateway`：网关（大脑，含 Web 管理后台）。
+- `uci_shell`：用户侧的空壳客户端，对棋类 GUI 而言就是一个"引擎 exe"。
+- `uci_gateway`：控制台 + 管理 API + WS uci_net 服务端。配了 `[engine] engine_path` 就是算力服务器；没配就是纯调度器。可选通过 `[upstream]` 注册到上游。
 
-用户侧的 `shell` 对象棋界面而言就是一个"引擎 exe"，在界面里当普通引擎加载即可。
+原先的 `node` 角色已经并入 gateway：一台算力机现在跑的是"只开 `[engine]`、不开下游"的 gateway。
 
 ---
 
-## 2. 算力服务器一键脚本
+## 2. 一键脚本
 
-脚本（`scripts/` 下）职责，让一台裸机 → 可接入的算力节点：
+`scripts/install-gateway.sh` 让一台裸机 → 可接入的算力节点：
 
-1. **装运行时**：下载 `uci_hub` 预编译 release（或源码构建）。
+1. **装运行时**：安装 `uci_gateway`（本地二进制或下载 release）。
 2. **拉引擎**：pikafish / stockfish 二进制 + NNUE 权重（`.nnue`），放到约定路径。
-   - 引擎二进制有平台与版权差异，脚本中相关 URL / 路径先留占位参数：`ENGINE_URL`、`NNUE_URL`、`ENGINE_PATH`。
-3. **生成 `node.toml`**：角色=node、引擎路径、线程/Hash、监听地址、最大并发、排队/计费口径。
+   - 平台与版权差异走占位参数：`ENGINE_URL`、`NNUE_URL`、`ENGINE_PATH`。
+3. **生成 `gateway.toml`**：监听地址、引擎路径、线程/Hash、最大并发、可选 `[upstream]`。
 4. **装成后台服务**：systemd（Linux）/ launchd（macOS）/ nohup 兜底；开机自启、崩溃重拉。
-5. **打印接入提示**：输出 Gateway 该怎么把这台加进来的那行配置（地址 + 能力描述），复制粘贴即可接入。
+5. **打印接入提示**：如果没有配置上游注册，输出上游该怎么加一条 `[[backends]]`。
 
 ---
 
-## 3. 配置草案
+## 3. 配置
 
 ### 3.1 Shell 配置
 
-关键点：**目标地址必须可由启动参数覆盖**（不能像前身只读 `client.json`）。因为 Gateway 动态调度时，会"启动一个 Shell_g，把目标节点地址作为启动参数/环境变量传进去"。
+关键点：**目标地址必须可由启动参数覆盖**。棋类 GUI 通常不能传参，所以先 `init` 写配置，之后无参启动。
 
 ```toml
 # shell.toml（也支持 --addr / 环境变量覆盖）
-addr   = "gateway.example.com:1717"   # 下游节点地址，可被 --addr 覆盖
-token  = "..."                         # 鉴权 token（可选）
-# 协议/重连参数
+addr   = "gateway.example.com:11717"   # 裸地址按 ws:// 处理
+token  = "..."                          # 鉴权 token（可选）
 reconnect_window = "60s"
+ping_interval = "20s"
+idle_timeout = "60s"
 ```
 
-### 3.2 Node（算力服务器）配置
+### 3.2 本地引擎（原 Node 配置）
 
-每台 node **带自己的能力配置**，既是自描述，也是 Gateway 的调度输入：
+每台算力 gateway **带自己的能力配置**，既是自描述，也是上游的调度输入：
 
 ```toml
-# node.toml
-role        = "node"
-listen      = "0.0.0.0:1717"
-engine_path = "ENGINE_PATH"            # 占位，部署脚本填实际路径
-engine_type = "pikafish"               # 供 Gateway 做引擎类型亲和
-options     = { Threads = "8", Hash = "1024", EvalFile = "..." }
-max_sessions = 4                       # 最大并发会话
-queueing     = false                   # 是否允许排队（粒度由此决定）
+# gateway.toml 的一段
+[engine]
+path         = "ENGINE_PATH"      # 留空 = 不提供本地算力
+type         = "pikafish"         # 供调度做引擎类型亲和
+max_sessions = 4                  # 0 = 不限制；init 默认写 4
+ready_timeout = "30s"
+
+[engine.options]
+Threads = "8"
+Hash = "1024"
+# EvalFile = "NNUE_PATH"
 ```
 
-### 3.3 Gateway 配置
+启动时 `path` 必须存在且可执行，否则进程直接失败——不会拖到第一个会话才报错。运行时可以通过 `PUT /api/engine` 修改（需要先设置 token，因为这个接口等价于远程执行任意程序）。
 
-Gateway 富且策略全走配置（机制 vs 策略，见架构文档第 6 节）。
+### 3.3 Gateway 配置
 
 ```toml
 # gateway.toml
 role   = "gateway"
 listen = "0.0.0.0:11717"
+token  = ""
 
-# 下游算力服务器池（也可以配成下游 gateway 地址，实现级联）
+# 可选：本地算力（见 3.2）
+# [engine] ...
+
+# 可选：静态下游（级联）
 [[backends]]
-addr        = "nodeA:1717"
+addr        = "peerA:11717"
 engine_type = "pikafish"
 weight      = 2
 
-[[backends]]
-addr        = "nodeB:1717"
-engine_type = "stockfish"
-weight      = 1
+# 可选：注册到上游，作为它的算力
+[upstream]
+url = "ws://boss:11717"
+token = ""
+# advertise_addr 留空时取第一个非环回地址
+interval = "15s"
 
-# 策略（都可配，用户自己取舍）
 [policy]
 lifecycle = "on_demand"   # on_demand | pool
 pool_size = 0             # lifecycle=pool 时生效
 allocation = "exclusive"  # exclusive | queue | quota
 scheduler = "least_load"  # round_robin | least_load | affinity | weighted
 resume_window = "60s"
+queue_timeout = "30s"
+max_hops = 1              # 允许经过几层 gateway
 
-# 鉴权/计费（多租户时启用，当前可留空=个人自建）
 [billing]
 enabled = false
 metering = "duration"     # duration | count
+file = ""
 ```
 
-> Gateway 不配 `[[backends]]` 算力时 = 可被上游调度的中间层（机制同 gateway）。
+配置来源的优先级：命令行参数 > `--config` 指定的文件 > `$UCI_HUB_GATEWAY_CONFIG` > 用户配置目录下的 `gateway.toml` > 默认值。管理后台的改动落在状态文件里，默认按配置文件名派生（`gateway.toml` → `gateway-state.json`），同目录多实例不会冲突。
 
 ---
 
-## 4. 公网接入
+## 4. 多引擎 / 多实例
 
-沿用前身思路：用 ngrok / frp 等内网穿透工具，把 node 或 gateway 的服务端口映射到公网，即可搭自己的云引擎。
+一台机器有多个引擎时，起多个 gateway，各占一个端口、各自配置 `[engine]`：
+
+```sh
+uci_gateway init --config ~/.config/uci_hub/pikafish.toml \
+  --port 11717 --engine-path /opt/pikafish/pikafish --engine-type pikafish
+uci_gateway init --config ~/.config/uci_hub/sf.toml \
+  --port 11718 --engine-path /opt/sf/stockfish --engine-type stockfish
+uci_gateway --config ~/.config/uci_hub/pikafish.toml
+uci_gateway --config ~/.config/uci_hub/sf.toml
+```
+
+两者的状态文件分别是 `pikafish-state.json` 和 `sf-state.json`。
+
+---
+
+## 5. 公网接入
+
+用 ngrok / frp 等内网穿透工具，把 gateway 的端口映射到公网，即可搭自己的云引擎。只需要暴露一个端口：控制台、管理 API 和 WS uci_net 共用它。

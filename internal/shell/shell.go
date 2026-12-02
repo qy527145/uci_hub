@@ -18,13 +18,10 @@ import (
 	"uci_hub/internal/transport"
 )
 
-// selectTransport picks the transport by address scheme: ws:// or wss:// use
-// the WebSocket transport, anything else uses raw TCP.
-func selectTransport(addr string) transport.Transport {
-	if strings.HasPrefix(addr, "ws://") || strings.HasPrefix(addr, "wss://") {
-		return transport.WS{}
-	}
-	return transport.TCP{}
+// transportForAddr is WebSocket only now. A bare host:port is accepted and
+// treated as ws://host:port, so existing init commands keep working.
+func transportForAddr(string) transport.Transport {
+	return transport.WS{}
 }
 
 // Config describes a Shell.
@@ -352,7 +349,7 @@ func (r *runner) connectLoop(ctx context.Context) {
 }
 
 func (r *runner) connectOnce(ctx context.Context) (*remote.Client, error) {
-	trans := selectTransport(r.cfg.Addr)
+	trans := transportForAddr(r.cfg.Addr)
 	client, err := remote.Dial(ctx, trans, r.cfg.Addr, remote.Config{
 		Client:       "shell",
 		Token:        r.cfg.Token,

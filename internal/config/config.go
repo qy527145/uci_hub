@@ -1,6 +1,6 @@
 // Package config loads TOML configuration files and resolves them into the
-// role configs owned by the shell, node and gateway packages. TOML durations
-// are strings ("60s"); the role configs use time.Duration internally.
+// configs owned by the shell and gateway packages. TOML durations are strings
+// ("60s"); the role configs use time.Duration internally.
 package config
 
 import (
@@ -8,12 +8,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/BurntSushi/toml"
 
 	"uci_hub/internal/gateway"
-	"uci_hub/internal/node"
 	"uci_hub/internal/shell"
 )
 
@@ -60,68 +60,34 @@ func LoadShell(path string) (shell.Config, error) {
 	return cfg, nil
 }
 
-type nodeFile struct {
-	Role         string            `toml:"role"`
-	Listen       string            `toml:"listen"`
-	Token        string            `toml:"token"`
-	EnginePath   string            `toml:"engine_path"`
-	EngineArgs   []string          `toml:"engine_args"`
-	EngineEnv    []string          `toml:"engine_env"`
-	EngineType   string            `toml:"engine_type"`
+type gatewayFile struct {
+	Role     string                  `toml:"role"`
+	Listen   string                  `toml:"listen"`
+	Token    string                  `toml:"token"`
+	Backends []gateway.BackendConfig `toml:"backends"`
+	Engine   engineFile              `toml:"engine"`
+	Upstream upstreamFile            `toml:"upstream"`
+	Policy   policyFile              `toml:"policy"`
+	Billing  billingFile             `toml:"billing"`
+}
+
+// engineFile is the former node.toml, now a section of gateway.toml. An empty
+// path means "this Gateway has no local compute".
+type engineFile struct {
+	Path         string            `toml:"path"`
+	Args         []string          `toml:"args"`
+	Env          []string          `toml:"env"`
+	Type         string            `toml:"type"`
 	Options      map[string]string `toml:"options"`
 	MaxSessions  int               `toml:"max_sessions"`
-	Queueing     bool              `toml:"queueing"`
-	QueueTimeout string            `toml:"queue_timeout"`
 	ReadyTimeout string            `toml:"ready_timeout"`
-	ReadTimeout  string            `toml:"read_timeout"`
 }
 
-// LoadNode loads node.toml. An empty path returns defaults.
-func LoadNode(path string) (node.Config, error) {
-	cfg := node.DefaultConfig()
-	if path == "" {
-		return cfg, nil
-	}
-	var f nodeFile
-	if _, err := toml.DecodeFile(path, &f); err != nil {
-		return cfg, fmt.Errorf("config: %w", err)
-	}
-	if f.Listen != "" {
-		cfg.Listen = f.Listen
-	}
-	cfg.Token = f.Token
-	cfg.EnginePath = f.EnginePath
-	cfg.EngineArgs = f.EngineArgs
-	cfg.EngineEnv = f.EngineEnv
-	cfg.EngineType = f.EngineType
-	if f.Options != nil {
-		cfg.Options = f.Options
-	}
-	if f.MaxSessions > 0 {
-		cfg.MaxSessions = f.MaxSessions
-	}
-	cfg.Queueing = f.Queueing
-	var err error
-	if cfg.QueueTimeout, err = parseDur(f.QueueTimeout, cfg.QueueTimeout); err != nil {
-		return cfg, err
-	}
-	if cfg.ReadyTimeout, err = parseDur(f.ReadyTimeout, cfg.ReadyTimeout); err != nil {
-		return cfg, err
-	}
-	if cfg.ReadTimeout, err = parseDur(f.ReadTimeout, cfg.ReadTimeout); err != nil {
-		return cfg, err
-	}
-	return cfg, nil
-}
-
-type gatewayFile struct {
-	Role      string                  `toml:"role"`
-	Listen    string                  `toml:"listen"`
-	WebListen string                  `toml:"web_listen"`
-	Token     string                  `toml:"token"`
-	Backends  []gateway.BackendConfig `toml:"backends"`
-	Policy    policyFile              `toml:"policy"`
-	Billing   billingFile             `toml:"billing"`
+type upstreamFile struct {
+	URL           string `toml:"url"`
+	Token         string `toml:"token"`
+	AdvertiseAddr string `toml:"advertise_addr"`
+	Interval      string `toml:"interval"`
 }
 
 type policyFile struct {
@@ -131,6 +97,7 @@ type policyFile struct {
 	Scheduler    string `toml:"scheduler"`
 	ResumeWindow string `toml:"resume_window"`
 	QueueTimeout string `toml:"queue_timeout"`
+	MaxHops      int    `toml:"max_hops"`
 	ShellPath    string `toml:"shell_path"`
 }
 
@@ -153,9 +120,29 @@ func LoadGateway(path string) (gateway.Config, error) {
 	if f.Listen != "" {
 		cfg.Listen = f.Listen
 	}
-	cfg.WebListen = f.WebListen
 	cfg.Token = f.Token
 	cfg.Backends = f.Backends
+	cfg.Engine = gateway.EngineConfig{
+		Path:        f.Engine.Path,
+		Args:        f.Engine.Args,
+		Env:         f.Engine.Env,
+		Type:        f.Engine.Type,
+		Options:     f.Engine.Options,
+		MaxSessions: f.Engine.MaxSessions,
+	}
+	var err error
+	if cfg.Engine.ReadyTimeout, err = parseDur(f.Engine.ReadyTimeout, 0); err != nil {
+		return cfg, err
+	}
+	cfg.Upstream = gateway.UpstreamConfig{
+		URL:           f.Upstream.URL,
+		Token:         f.Upstream.Token,
+		AdvertiseAddr: f.Upstream.AdvertiseAddr,
+	}
+	if cfg.Upstream.Interval, err = parseDur(f.Upstream.Interval, 0); err != nil {
+		return cfg, err
+	}
+	cfg.Policy.MaxHops = f.Policy.MaxHops
 	if f.Policy.Lifecycle != "" {
 		cfg.Policy.Lifecycle = f.Policy.Lifecycle
 	}
@@ -260,6 +247,122 @@ func WriteShellConfig(path string, cfg shell.Config) error {
 		IdleTimeout:     cfg.IdleTimeout.String(),
 	}); err != nil {
 		return fmt.Errorf("config: encode shell config: %w", err)
+	}
+	if dir := filepath.Dir(path); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return fmt.Errorf("config: create %s: %w", dir, err)
+		}
+	}
+	if err := os.WriteFile(path, buf.Bytes(), 0o600); err != nil {
+		return fmt.Errorf("config: write %s: %w", path, err)
+	}
+	return nil
+}
+
+// DefaultGatewayConfigPath is where `uci_gateway init` writes the config and
+// where a flag-less launch looks for it:
+// <UserConfigDir>/uci_hub/gateway.toml
+func DefaultGatewayConfigPath() (string, error) {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return "", fmt.Errorf("config: locate user config dir: %w", err)
+	}
+	return filepath.Join(dir, "uci_hub", "gateway.toml"), nil
+}
+
+// ResolveGatewayConfig picks which config file LoadGateway should read:
+//  1. an explicit --config path,
+//  2. $UCI_HUB_GATEWAY_CONFIG if set,
+//  3. the default per-user path, if it exists,
+//  4. "" (defaults only).
+func ResolveGatewayConfig(explicit string) string {
+	if explicit != "" {
+		return explicit
+	}
+	if env := os.Getenv("UCI_HUB_GATEWAY_CONFIG"); env != "" {
+		return env
+	}
+	def, err := DefaultGatewayConfigPath()
+	if err != nil {
+		return ""
+	}
+	if _, err := os.Stat(def); err == nil {
+		return def
+	}
+	return ""
+}
+
+// DefaultStatePath derives the admin state file from the config path so several
+// Gateways can share a directory without clobbering each other. gateway.toml
+// maps to gateway-state.json next to it; no config maps to the current dir.
+func DefaultStatePath(configPath string) string {
+	if configPath == "" {
+		return "gateway-state.json"
+	}
+	base := strings.TrimSuffix(filepath.Base(configPath), filepath.Ext(configPath))
+	if base == "" {
+		base = "gateway"
+	}
+	return filepath.Join(filepath.Dir(configPath), base+"-state.json")
+}
+
+// WriteGatewayConfig writes cfg to path as TOML (0600 — it may hold tokens).
+func WriteGatewayConfig(path string, cfg gateway.Config) error {
+	if path == "" {
+		return fmt.Errorf("config: empty gateway config path")
+	}
+	policy := policyFile{
+		Lifecycle:    cfg.Policy.Lifecycle,
+		PoolSize:     cfg.Policy.PoolSize,
+		Allocation:   cfg.Policy.Allocation,
+		Scheduler:    cfg.Policy.Scheduler,
+		ResumeWindow: fmt.Sprintf("%ds", cfg.Policy.ResumeWindow),
+		QueueTimeout: fmt.Sprintf("%ds", cfg.Policy.QueueTimeout),
+		MaxHops:      cfg.Policy.MaxHops,
+		ShellPath:    cfg.Policy.ShellPath,
+	}
+	file := gatewayFile{
+		Role:     "gateway",
+		Listen:   cfg.Listen,
+		Token:    cfg.Token,
+		Backends: cfg.Backends,
+		Engine: engineFile{
+			Path:        cfg.Engine.Path,
+			Args:        cfg.Engine.Args,
+			Env:         cfg.Engine.Env,
+			Type:        cfg.Engine.Type,
+			Options:     cfg.Engine.Options,
+			MaxSessions: cfg.Engine.MaxSessions,
+		},
+		Upstream: upstreamFile{
+			URL:           cfg.Upstream.URL,
+			Token:         cfg.Upstream.Token,
+			AdvertiseAddr: cfg.Upstream.AdvertiseAddr,
+		},
+		Policy: policy,
+		Billing: billingFile{
+			Enabled:  cfg.Billing.Enabled,
+			Metering: cfg.Billing.Metering,
+			File:     cfg.Billing.File,
+		},
+	}
+	if cfg.Engine.ReadyTimeout > 0 {
+		file.Engine.ReadyTimeout = cfg.Engine.ReadyTimeout.String()
+	}
+	if cfg.Upstream.Interval > 0 {
+		file.Upstream.Interval = cfg.Upstream.Interval.String()
+	}
+	if file.Policy.ResumeWindow == "0s" {
+		file.Policy.ResumeWindow = ""
+	}
+	if file.Policy.QueueTimeout == "0s" {
+		file.Policy.QueueTimeout = ""
+	}
+
+	var buf bytes.Buffer
+	enc := toml.NewEncoder(&buf)
+	if err := enc.Encode(file); err != nil {
+		return fmt.Errorf("config: encode gateway config: %w", err)
 	}
 	if dir := filepath.Dir(path); dir != "" && dir != "." {
 		if err := os.MkdirAll(dir, 0o700); err != nil {

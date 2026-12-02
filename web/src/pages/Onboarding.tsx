@@ -178,8 +178,8 @@ export default function Onboarding() {
         <div style={{ display: 'grid', gridTemplateColumns: '140px 1fr', rowGap: 10, fontSize: '0.8rem' }}>
           <span style={{ color: 'var(--slate)' }}>WebSocket</span>
           <code style={{ fontFamily: 'var(--mono)', color: 'var(--brass-hi)' }}>{wsURL}</code>
-          <span style={{ color: 'var(--slate)' }}>TCP</span>
-          <code style={{ fontFamily: 'var(--mono)' }}>{guide?.tcp_addr ?? '—'}</code>
+          <span style={{ color: 'var(--slate)' }}>本地引擎</span>
+          <code style={{ fontFamily: 'var(--mono)' }}>{guide?.engine_path || '未配置（仅调度）'}</code>
           <span style={{ color: 'var(--slate)' }}>鉴权</span>
           <span>{guide?.auth ? <Badge tone="brass">需要 token</Badge> : <Badge tone="slate">开放（个人自建）</Badge>}</span>
           <span style={{ color: 'var(--slate)' }}>协议版本</span>

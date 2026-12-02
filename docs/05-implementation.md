@@ -6,32 +6,31 @@
 
 | 文档模块 | 实现 |
 |---------|------|
-| `internal/protocol` | 帧（大端 uint32 长度 + JSON 信封）、消息类型、`State` 快照、会话 ID |
-| `internal/transport` | `Transport` / `Conn` / `Listener` 接口 + TCP 实现 |
+| `internal/protocol` | JSON 信封消息、消息类型、`State` 快照、会话 ID、`HELLO.hops` |
+| `internal/transport` | `Transport` / `Conn` / `Listener` 接口 + WebSocket 实现 |
 | `internal/uci` | UCI 行分类、`setoption` 解析、`bestmove`/`info` 识别 |
 | `internal/session` | 状态跟踪器：选项集合、`ucinewgame`、最后一条 `position` |
 | `internal/engine` | UCI 引擎子进程：stdin/stdout 行管道、超长行、退出与 kill |
 | `internal/shell` | stdio ↔ uci_net、握手透传、断线重连、本地降级、快照重放 |
-| `internal/node` | uci_net 服务端 + 每会话一个引擎、`isready` 探活、崩溃重启 |
-| `internal/gateway` | 会话注册表、保留窗口、补发、故障切换、调度、池化、计费 |
+| `internal/gateway/engine.go` | 本地引擎：`isready` 探活、每会话一个进程、崩溃后由故障切换重建 |
+| `internal/gateway/register.go` | 上游注册、租约心跳、过期淘汰、跳数上限 |
+| `internal/gateway` | 会话注册表、保留窗口、补发、故障切换、调度、池化、计费、本地引擎、注册 |
 | `internal/remote` | uci_net 客户端（Shell 与 Gateway 级联共用） |
-| `scripts/install-node.sh` | node 一键部署：装二进制、拉引擎/NNUE、写配置、装服务、打印接入提示 |
+| `scripts/install-gateway.sh` | 算力侧一键部署：装二进制、拉引擎/NNUE、写配置、装服务、可选注册上游 |
 
 ## 2. 协议落地细节
 
-- **帧**：`length(uint32, 大端) + payload(JSON)`，单帧上限 16 MiB。
+- **帧**：一条 WebSocket 二进制消息承载一个 JSON `Message`；没有长度前缀，上限 16 MiB。
 - **UCI 负载**：`UCI_IN` / `UCI_OUT` 的 `payload` 是 JSON 字符串，行内容逐字节保留；控制消息的 `payload` 是 JSON 对象。
 - **会话 ID**：`WELCOME` 分配 UUIDv4；`RESUME` 必须携带**旧会话**的 ID（不是新连接刚拿到的 ID）。
-- **序号**：`UCI_OUT` 的 `seq` 由服务端（Node 或 Gateway）按会话单调递增。Gateway 在保留窗口内缓存最近 4096 行，重连时补发 `seq > last_seq`；客户端落后太多则回 `RESUME_MISS`，要求状态重放。
+- **序号**：`UCI_OUT` 的 `seq` 由 Gateway 按会话单调递增。Gateway 在保留窗口内缓存最近 4096 行，重连时补发 `seq > last_seq`；客户端落后太多则回 `RESUME_MISS`，要求状态重放。
 - **鉴权**：`WELCOME` 带 `auth_required`；客户端据此决定是否必须发 `AUTH`。token 比较使用常量时间比较。
 - **保活**：客户端周期性 `PING`，服务端回 `PONG`；双方读超时（默认 120s）远大于 ping 间隔（默认 20s）。
 
 ## 3. 会话恢复的两条路径
 
 1. **界面 ↔ Gateway 断开**：Gateway 保留后端与引擎，窗口内（默认 60s）不回收；`RESUME` 命中后直接挂接并补发缓冲输出，长思考结果不丢。
-2. **Gateway ↔ 下游断开**：Gateway 用自己记录的 `options + ucinewgame + position` 快照在另一台后端上重放，对上游只表现为一条 `info string uci_hub: backend restored` 提示（或 `backend unavailable`）。
-
-Node 自身不做任何持久化，`RESUME` 在 Node 上永远返回 `RESUME_MISS`——符合"算力服务器保持傻"的定位。
+2. **Gateway ↔ 下游断开**：Gateway 用自己记录的 `options + ucinewgame + position` 快照在另一台后端上重放，对上游只表现为一条 `info string uci_hub: backend restored` 提示（或 `backend unavailable`）。本地引擎进程崩溃走的是同一条路径：重新 spawn + 重放。
 
 Shell 侧：重连后先 `RESUME(last_seq)`；未命中则 `REPLAY` 本地快照。首次连接尚未建立时，`uci` / `isready` 会短暂缓冲（默认 1s，且不超过 `reconnect_window`），以便把真实引擎的 `id` / `option` 透传给界面；只有连接丢失或等待超时后才本地兜底应答，避免界面卡死。
 
@@ -39,7 +38,7 @@ Shell 侧：重连后先 `RESUME(last_seq)`；未命中则 `REPLAY` 本地快照
 
 两种形态都实现了：
 
-- **直接拨号（默认）**：Gateway 把下游 Node 或 Gateway 当作 uci_net 对端，用与 Shell 相同的客户端逻辑（`internal/remote`）建立会话。上游不知道下游背后是真引擎还是另一层 Gateway。
+- **直接拨号（默认）**：Gateway 把下游 Gateway 当作 uci_net 对端，用与 Shell 相同的客户端逻辑（`internal/remote`）建立会话。上游不知道下游背后是真引擎还是另一层 Gateway。`HELLO.hops` 每跳 +1，超过 `policy.max_hops` 直接拒绝，避免注册环路。
 - **真实 Shell_g 进程**：配置 `[policy] shell_path = "/usr/local/bin/uci_shell"` 后，Gateway 为每个会话启动 `uci_shell --addr <backend>`，把它的 stdio 当普通 UCI 引擎管理。这是架构文档里"级联 = 把一个 Shell 插进 Gateway 的引擎位"的字面形态。
 
 ## 5. 策略点（机制 vs 策略）
@@ -51,14 +50,14 @@ Shell 侧：重连后先 `RESUME(last_seq)`；未命中则 `REPLAY` 本地快照
 | 调度 | `round_robin` / `least_load` / `weighted` / `affinity`（按 `HELLO.engine_type` 匹配） |
 | 鉴权 | 共享 token；空值即个人自建模式 |
 | 计费 | `duration` / `count`，统计 `go` 次数、`bestmove` 次数、搜索时长；写日志或 JSONL 文件 |
-| 恢复 | `resume_window`；Node 默认不保留 |
+| 恢复 | `resume_window`；本地引擎崩溃时由故障切换重建并重放 |
 
 ## 6. 路线图验证
 
 | 阶段 | 状态 | 验证 |
 |------|------|------|
-| 0/1 协议 + TCP | ✅ | `internal/protocol`、`internal/transport` 单测 |
-| 2 Node | ✅ | `TestNodeEndToEnd`、`TestNodeRestartsCrashedEngine` |
+| 0/1 协议 + WS | ✅ | `internal/protocol`、`internal/transport` 单测（`TestWSRoundTrip`） |
+| 2 本地引擎 | ✅ | `TestGatewayPassthroughAndResume`、`TestGatewayFailsOverBetweenBackends` |
 | 3 端到端 | ✅ | `TestGatewayPassthroughAndResume` |
 | 4 Shell 可用 | ✅ | `TestShellEndToEnd`（真实 stdio 管道） |
 | 5 会话恢复 | ✅ | Gateway 保留/补发、过期重放、Shell 网关重启后重放 |
@@ -76,23 +75,21 @@ Gateway 默认只有一个端口（`0.0.0.0:11717`，可用 `--host/--port/--lis
 | `/` | React 管理界面（单文件，`//go:embed` 嵌入二进制） |
 | `/api/status` | JSON 状态接口：在线会话、后端列表、运行时长 |
 | `/api/backends` | 后端增删查（GET/POST/DELETE），持久化到状态文件 |
+| `/api/engine` | 本地引擎配置读取/热更新（GET/PUT）；未设置 token 时拒绝写入 |
+| `/api/register` | 接收上游注册（POST），按租约加入动态后端 |
 | `/api/policy` | 服务策略读取与热更新（GET/PUT） |
 | `/api/guide` | 客户端接入信息（WS 地址、命令、下载项） |
 | `/api/billing` `/api/tenants` | 计费 / 多租户预留接口（空实现，形态已固定） |
-| `/ucinet` | WebSocket uci_net 接入（与 TCP 11717 语义完全一致） |
+| `/ucinet` | WebSocket uci_net 接入 |
 
-连接嗅探方式：Accept 后 Peek 第一个字节，`0x00` 走 TCP uci_net 直通，ASCII 字母走 HTTP（`net.Listener` 链路复用，不依赖 SNI 或 ALPN）。
-
-WS 传输与 TCP 传输使用相同的 JSON 信封，区别在于帧边界由 WebSocket 帧承载，省去 uint32 长度前缀。
-
-Shell 自动识别地址前缀：`ws://` / `wss://` 使用 `internal/transport.WS{}`，其余使用 `TCP{}`。
+端口上只有一个 HTTP server：控制台、管理 API 和 WS 升级共享它，不再有首字节嗅探。Shell 一律使用 `internal/transport.WS{}`；裸 `HOST:PORT` 自动补成 `ws://`。
 
 ### 独立 Shell 二进制
 
 新增两个独立二进制，构建只产出 shell + gateway：
 
-- `cmd/uci_shell` — 棋类 GUI 旁的客户端，不携带 node / gateway 代码。
-- `cmd/uci_gateway` — 管理后台 + 单端口接入服务，默认 `--host 0.0.0.0 --port 11717`。
+- `cmd/uci_shell` — 棋类 GUI 旁的客户端，不携带 gateway 代码。
+- `cmd/uci_gateway` — 管理后台 + 单端口接入服务 + 可选本地引擎/上游注册，默认 `--host 0.0.0.0 --port 11717`，支持 `uci_gateway init`。
 
 ```sh
 bun run build          # 自动识别本机平台，输出 bin/uci_shell 与 bin/uci_gateway
@@ -121,7 +118,7 @@ uci_shell            # 自动读取上面的配置
 
 | 阶段 | 状态 | 验证 |
 |------|------|------|
-| 8 WS + Web UI + 独立 Shell | ✅ | 烟测：TCP/WS shell 同一端口、`/api/*`、`/` 均通过；`go test -race ./...` 全绿 |
+| 8 WS + Web UI + 独立 Shell | ✅ | 烟测：WS shell 与 `/api/*`、`/` 同端口通过；`go test -race ./...` 全绿 |
 | 9 管理后台 + bun 构建 | ✅ | 后端 CRUD、策略热更新、接入引导、计费/租户预留；`bun run build[:linux|:mac|:win]` 产出两 bin |
 
 

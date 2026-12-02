@@ -1,6 +1,6 @@
-// Package transport defines the pluggable one-hop transport and its TCP
-// implementation. The wire format (length-prefixed frames carrying JSON
-// messages) lives in internal/protocol; a transport only moves frames.
+// Package transport defines the one-hop uci_net transport. WebSocket is the
+// only transport: every WebSocket binary frame carries exactly one JSON
+// protocol.Message, so there is no length prefix to encode.
 package transport
 
 import (
@@ -28,9 +28,7 @@ type Listener interface {
 	Addr() net.Addr
 }
 
-// Transport dials and listens. TCP is implemented today; WebSocket/QUIC can
-// implement the same interface later.
+// Transport dials uci_net peers.
 type Transport interface {
 	Dial(ctx context.Context, addr string) (Conn, error)
-	Listen(addr string) (Listener, error)
 }

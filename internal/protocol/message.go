@@ -8,6 +8,7 @@ package protocol
 import (
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 )
 
@@ -16,7 +17,14 @@ const (
 	Version = "uci_net/1"
 	// Agent identifies this implementation.
 	Agent = "uci_hub/0.1.0"
+	// MaxPayload bounds a single WebSocket message. UCI info lines are long
+	// but never this long; the cap keeps a hostile peer from allocating
+	// unbounded memory.
+	MaxPayload = 16 << 20
 )
+
+// ErrFrameTooLarge is returned when a peer sends an oversized message.
+var ErrFrameTooLarge = errors.New("protocol: frame exceeds MaxPayload")
 
 // Type enumerates uci_net message types.
 type Type string
@@ -109,15 +117,22 @@ type Hello struct {
 	Version    string `json:"version"`
 	Client     string `json:"client"`                // "shell" / "gateway"
 	EngineType string `json:"engine_type,omitempty"` // affinity hint
+	// Hops counts gateways already traversed. A Shell sends 0; each Gateway
+	// that forwards increments it so registration loops cannot spin forever.
+	Hops int `json:"hops,omitempty"`
 }
 
 // Welcome is the server's acceptance of a HELLO and allocation of a session.
 type Welcome struct {
 	Version      string `json:"version"`
-	Server       string `json:"server"` // "node" / "gateway"
+	Server       string `json:"server"` // "gateway"
 	EngineType   string `json:"engine_type,omitempty"`
 	SessionID    string `json:"session_id"`
 	AuthRequired bool   `json:"auth_required,omitempty"`
+	// Capacity is the server's advertised concurrent-session capacity for
+	// this engine type (0 = unlimited/unknown). Registration uses it so an
+	// upstream Gateway does not have to be told the number by hand.
+	Capacity int `json:"capacity,omitempty"`
 }
 
 // Auth carries a bearer token. It is sent after WELCOME when the server

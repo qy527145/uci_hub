@@ -43,7 +43,7 @@ UCI 本身是界面与引擎之间的 **stdio 行协议**。本项目的核心�
 系统只有两类网络角色，各守一条不变量：
 
 - **Shell 的铁律**：向上永远是 **uci（stdio）**，向下永远是 **uci_net（作为客户端）**。它就是个 "stdio ↔ 网络" 转换器。它不关心向上接的是人的界面，还是某个 Gateway 的"引擎位"——它分不出来，也不需要分。
-- **Gateway / Node 的铁律**：向上永远是 **uci_net（作为服务端）**，向下永远把后端当成一个 **uci（stdio）引擎进程**来管。它不关心这个"引擎"是真引擎还是一个 Shell——它也分不出来。
+- **Gateway 的铁律**：向上永远是 **uci_net（作为服务端）**，向下永远把后端当成一个 **uci（stdio）引擎进程**来管。它不关心这个"引擎"是本地真进程、一个 Shell，还是另一台 Gateway——它也分不出来。
 
 **由这两条组合得到的关键结论：**
 
@@ -51,18 +51,19 @@ UCI 本身是界面与引擎之间的 **stdio 行协议**。本项目的核心�
 > 不需要为"第 N 级网关"写任何特殊代码，因为 Gateway 的后端永远只有一种类型：UCI-stdio 引擎。
 
 因此：
-- **uci_net 客户端只有 Shell 一种，uci_net 服务端只有 Gateway/Node 一种。** 协议是严格的单向 C/S，不是对等 peer-to-peer，这让协议本身简单一大截。
+- **uci_net 客户端只有 Shell 一种，uci_net 服务端只有 Gateway 一种。** 协议是严格的单向 C/S，不是对等 peer-to-peer，这让协议本身简单一大截。
 - 用户界面用的 Shell 二进制，和 Gateway 用来够到下游的 Shell，是**同一个经过测试的二进制**。一份制品，两处复用。
 
-### 2.3 节点只有一种，配置不同
+### 2.3 只有一种服务端，能力由配置决定
 
-Gateway 与算力服务器在结构上是**同一个东西**：一个 uci_net 服务端 + 一个 uci-stdio 后端。区别只在后端配置：
+Gateway 与算力服务器在结构上是**同一个东西**：一个 uci_net 服务端 + 一个 uci-stdio 后端。原先独立的 `node` 角色已经并入 Gateway，区别只在配置：
 
-- **算力服务器（Node）** = uci_net 服务端，后端 = **真引擎进程**。保持极简、无状态、可随意横向扩。它是前身 `server.py` 的进化版。
-- **Gateway** = uci_net 服务端，后端 = **一组 Shell**（Shell 再去连下游节点），额外叠上鉴权/计费/会话/调度策略层。
-- **Gateway 不配下游算力时** = 可被上游 Gateway 调度的中间层，机制与 Gateway 相同。
+- **`[engine] engine_path` 有值** = 这个 Gateway 自己 spawn 引擎，每会话一个进程。它就是原来的算力服务器。
+- **`[engine]` 留空** = 纯调度器：控制台 + 会话管理，把会话路由到 `[[backends]]`。
+- **`[upstream] url` 有值** = 可选地把自己注册成上游 Gateway 的算力。注册是后台租约，失败不影响本地服务。
+- **两者都没有** = 可被上游调度、但暂时没有算力可转发的中间层。
 
-> 一套核心代码 + 一份 Shell 代码，用不同 profile 跑出全部角色。
+> 一个二进制 + 一份 Shell，配置决定它站在拓扑的哪一层。
 
 ---
 
@@ -72,37 +73,44 @@ Gateway 与算力服务器在结构上是**同一个东西**：一个 uci_net �
 
 ```
 用户侧                          Gateway（唯一的"大脑"）                 算力侧
-界面 --uci--> Shell_u --uci_net--> ┌────────────────────────┐
-                                   │ 鉴权 / 计费 / 会话 / 调度  │
-                                   │  ┌ Shell_g1 ─uci_net──┼──> 算力服务器A --uci--> pikafish
-                                   │  ├ Shell_g2 ─uci_net──┼──> 算力服务器B --uci--> pikafish
-                                   │  └ Shell_g3 ─uci_net──┼──> 算力服务器C --uci--> stockfish
-                                   └────────────────────────┘
+界面 --uci--> Shell_u --ws--> ┌────────────────────────┐
+                              │ 鉴权 / 计费 / 会话 / 调度  │
+                              │  [engine] 本地引擎 ─────┼──> pikafish
+                              │  [[backends]] ─ws───────┼──> 算力 Gateway A --engine--> pikafish
+                              │  [[backends]] ─ws───────┼──> 算力 Gateway B --engine--> stockfish
+                              └────────────────────────┘
 ```
 
 - 界面通过 Shell_u 接入 Gateway。
-- Gateway 后台可配置**多台算力服务器**。
-- 每个 Shell_g 背后是从算力资源池中**动态调度**出来的算力。
-- 算力服务器只提供基础算力；**所有计费、会话管理等逻辑统一放在 Gateway 侧**。
+- Gateway 可以自己 spawn 引擎（`[engine]`），也可以把会话路由到下游 Gateway（`[[backends]]`），或两者并存。
+- 下游 Gateway 通过 `[upstream]` 主动注册到上游，上游按租约把它加进后端表。
+- **所有计费、会话管理等逻辑统一放在 Gateway 侧**。
 
 ### 级联的回归（免费）
 
-因为"Gateway 不配算力服务器时自己也能被上游调度"，级联以最干净的形式回来了：上游 Gateway 调度一个下游 Gateway，用的还是"启动一个 Shell_g 连过去"的同一机制，**完全不关心**下游背后是真引擎还是又一层 Gateway。级联是配置的自然结果，不需要专门代码。
+上游 Gateway 调度一个下游 Gateway，用的还是同一套 uci_net 客户端机制，**完全不关心**下游背后是本地引擎还是又一层 Gateway。级联是配置的自然结果，不需要专门代码。跳数上限（`policy.max_hops`，默认 1）防止注册形成的环路把会话无限转发。
 
 ---
 
 ## 4. 角色模型（最终）
 
-一份核心二进制 `uci_hub`（暂名），四种 profile，全由配置区分：
+两个二进制，两个角色，全部行为由配置区分：
 
-| profile | 向上 | 向下（后端） | 职责 |
-|---------|------|-------------|------|
-| `shell` | uci（stdio，面向界面或上游 Gateway 的引擎位） | uci_net 客户端（连下游节点） | stdio ↔ 网络转换；断线重连；握手透传 |
-| `node` | uci_net 服务端 | **真引擎进程** | 提供基础算力；简单、无状态、可横向扩 |
-| `gateway` | uci_net 服务端 | **一组 shell** + 策略层 | 鉴权 / 计费 / 调度 / 会话恢复 |
-| `gateway`（无下游算力） | uci_net 服务端 | 一组 shell（连下游 Gateway） | 可被上游调度的中间层 |
+| 程序 | 向上 | 向下（后端） | 职责 |
+|------|------|-------------|------|
+| `uci_shell` | uci（stdio，面向界面或上游 Gateway 的引擎位） | uci_net 客户端（WS） | stdio ↔ 网络转换；断线重连；握手透传 |
+| `uci_gateway` | HTTP 控制台 + 管理 API + uci_net 服务端 | 本地引擎进程 / 下游 Gateway | 鉴权 / 计费 / 调度 / 会话恢复 / 可选算力 |
 
-外加：**一键部署脚本**（主要服务 `node`，也能装 `gateway`）。
+`uci_gateway` 的四种配置形态：
+
+| 配置 | 行为 |
+|------|------|
+| `[engine]` 有 `path` | 算力服务器：每会话一个引擎进程 |
+| `[engine]` 为空 | 纯调度器：只路由 `[[backends]]` |
+| `[upstream]` 有 `url` | 额外把自己注册成上游的算力（租约 + 心跳） |
+| 都没有 | 中间层：可被上游调度，但没有算力可转发 |
+
+外加：**一键部署脚本** `scripts/install-gateway.sh`（装二进制、拉引擎、写配置、装服务、可选注册上游）。
 
 ---
 
@@ -165,38 +173,33 @@ Gateway 在其 uci_net 服务端一侧，天然能看到每条会话的 `go`/`be
 ## 7. Go 模块划分（建议）
 
 ```
-cmd/uci_hub/             # main，子命令/profile：shell / node / gateway
-internal/protocol/       # uci_net 帧编解码 + 消息类型（整个系统唯一真源）
-internal/transport/      # Transport 接口 + tcp/、ws/ 实现（可插拔）
-internal/session/        # Session 对象 + 状态机 + 状态快照（position/setoption）
-internal/uci/            # UCI 行解析：区分命令类型、识别 uciok/readyok/bestmove
-internal/shell/          # 对界面/上游的 UCI 端 + 重连 + 本地重放
-internal/node/           # 引擎进程管理：启动/isready握手/崩溃重启/多行info分帧
-internal/gateway/        # 会话注册表 + 路由器 + 后端池 + 策略层 + 级联拨号
-scripts/                 # 算力服务器一键部署脚本
+cmd/uci_hub/             # main，子命令/profile：shell / gateway
+cmd/uci_shell/           # 独立 shell 二进制
+cmd/uci_gateway/         # 独立 gateway 二进制（含 init）
+internal/protocol/       # uci_net 消息类型（整个系统唯一真源）
+internal/transport/      # WS 传输（Conn / Listener）
+internal/session/        # 状态机 + 状态快照（position/setoption）
+internal/uci/            # UCI 行解析：识别 uciok/readyok/bestmove
+internal/shell/          # 对界面的 UCI 端 + 重连 + 本地重放
+internal/engine/         # 引擎进程：启动 / stdio 行管道 / 退出
+internal/gateway/        # 会话 + 调度 + 本地引擎 + 注册 + 控制台
+scripts/                 # 一键部署脚本
 ```
 
 ### 三个关键接口（级联与可插拔的支点）
 
 ```go
-// 一跳传输，TCP/WS/QUIC 都实现它
+// 一跳传输。现在只有 WS 一种实现。
 type Transport interface {
     Dial(ctx context.Context, addr string) (Conn, error)
-    Listen(addr string) (Listener, error)
 }
 
-// "一个可被上游当引擎用的东西" —— Node 和 Gateway 都实现它。
-// 这是级联能递归展开的根本：上游只认这个接口。
-type Backend interface {
-    OpenSession(ctx context.Context, meta SessionMeta) (Session, error)
-}
-
-// 一条逻辑会话：写入 UCI 命令行，读出引擎输出行
-type Session interface {
-    Send(line string) error          // 界面 → 引擎
-    Recv() (<-chan string, error)    // 引擎 → 界面（流式，info 多行）
-    Snapshot() State                 // 当前 position/setoption/ucinewgame
-    Restore(State) error             // 重连后重放
+// Gateway 的后端只有一种抽象：一个能被写入 UCI 行、读出输出的东西。
+// 远端连接、本地引擎进程、Shell_g 都实现同一个 surface，所以级联递归。
+type clientConn interface {
+    Send(line string) error
+    Lines() <-chan string
+    SessionID() string
     Close() error
 }
 ```

@@ -34,7 +34,7 @@ export default function Overview({ status }: { status: Status | null }) {
           <Stat label="Uptime" value={s ? uptime(s.uptime_sec) : '—'} hint={s?.addr} />
           <Stat label="在线会话" value={s?.sessions.length ?? 0} hint={`${attached} 已连接`} tone={attached ? 'baize' : undefined} />
           <Stat label="算力后端" value={s?.backends.length ?? 0} hint={`${available} 可用`} tone={available ? 'baize' : undefined} />
-          <Stat label="协议" value="uci_net/1" hint="TCP · WebSocket" />
+          <Stat label="协议" value="uci_net/1" hint="WebSocket" />
         </div>
       </Card>
 
@@ -62,7 +62,7 @@ export default function Overview({ status }: { status: Status | null }) {
           <code>./uci_shell --addr {wsURL}</code>
         </pre>
         <p style={{ fontSize: '0.74rem', color: 'var(--slate)', marginTop: 8 }}>
-          WebSocket 与 Web 控制台共享同一端口；纯 TCP 接入地址为 <code style={{ fontFamily: 'var(--mono)' }}>{s?.addr ?? 'HOST:11717'}</code>。
+          WebSocket 与 Web 控制台共享同一端口；地址可省略协议前缀，<code style={{ fontFamily: 'var(--mono)' }}>HOST:11717</code> 会按 <code style={{ fontFamily: 'var(--mono)' }}>ws://</code> 处理。
         </p>
       </Card>
 

@@ -1,12 +1,14 @@
 package config_test
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"uci_hub/internal/config"
+	"uci_hub/internal/gateway"
 	"uci_hub/internal/shell"
 )
 
@@ -15,6 +17,16 @@ func writeTemp(t *testing.T, name, body string) string {
 	path := filepath.Join(t.TempDir(), name)
 	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
 		t.Fatalf("write %s: %v", name, err)
+	}
+	return path
+}
+
+// fakeExecutable creates an executable file so engine path validation passes.
+func fakeExecutable(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "engine.sh")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatalf("write engine: %v", err)
 	}
 	return path
 }
@@ -49,37 +61,9 @@ func TestLoadShellDefaults(t *testing.T) {
 	}
 }
 
-func TestLoadNode(t *testing.T) {
-	path := writeTemp(t, "node.toml", `
-role = "node"
-listen = "0.0.0.0:2717"
-engine_path = "/opt/engine/pikafish"
-engine_type = "pikafish"
-max_sessions = 6
-queueing = true
-ready_timeout = "45s"
-
-[options]
-Threads = "12"
-Hash = "2048"
-`)
-	cfg, err := config.LoadNode(path)
-	if err != nil {
-		t.Fatalf("LoadNode: %v", err)
-	}
-	if cfg.Listen != "0.0.0.0:2717" || cfg.EnginePath != "/opt/engine/pikafish" || !cfg.Queueing {
-		t.Fatalf("cfg = %+v", cfg)
-	}
-	if cfg.MaxSessions != 6 || cfg.ReadyTimeout != 45*time.Second {
-		t.Fatalf("cfg = %+v", cfg)
-	}
-	if cfg.Options["Threads"] != "12" || cfg.Options["Hash"] != "2048" {
-		t.Fatalf("options = %+v", cfg.Options)
-	}
-}
-
 func TestLoadGateway(t *testing.T) {
-	path := writeTemp(t, "gateway.toml", `
+	enginePath := fakeExecutable(t)
+	path := writeTemp(t, "gateway.toml", fmt.Sprintf(`
 role = "gateway"
 listen = "0.0.0.0:1717"
 token = "t"
@@ -94,6 +78,22 @@ max_sessions = 4
 addr = "gwB:1717"
 engine_type = "stockfish"
 
+[engine]
+path = %q
+type = "pikafish"
+max_sessions = 6
+ready_timeout = "45s"
+
+[engine.options]
+Threads = "12"
+Hash = "2048"
+
+[upstream]
+url = "https://boss.example:11717"
+token = "up"
+advertise_addr = "10.0.0.9:11717"
+interval = "20s"
+
 [policy]
 lifecycle = "pool"
 pool_size = 2
@@ -101,12 +101,13 @@ allocation = "queue"
 scheduler = "weighted"
 resume_window = "90s"
 queue_timeout = "10s"
+max_hops = 2
 
 [billing]
 enabled = true
 metering = "count"
 file = "/var/log/usage.jsonl"
-`)
+`, enginePath))
 	cfg, err := config.LoadGateway(path)
 	if err != nil {
 		t.Fatalf("LoadGateway: %v", err)
@@ -114,17 +115,40 @@ file = "/var/log/usage.jsonl"
 	if len(cfg.Backends) != 2 || cfg.Backends[0].Addr != "nodeA:1717" || cfg.Backends[1].Weight != 0 {
 		t.Fatalf("backends = %+v", cfg.Backends)
 	}
+	if cfg.Engine.Path != enginePath || cfg.Engine.Type != "pikafish" || cfg.Engine.MaxSessions != 6 {
+		t.Fatalf("engine = %+v", cfg.Engine)
+	}
+	if cfg.Engine.ReadyTimeout != 45*time.Second || cfg.Engine.Options["Threads"] != "12" {
+		t.Fatalf("engine details = %+v", cfg.Engine)
+	}
+	if cfg.Upstream.URL != "https://boss.example:11717" || cfg.Upstream.AdvertiseAddr != "10.0.0.9:11717" || cfg.Upstream.Interval != 20*time.Second {
+		t.Fatalf("upstream = %+v", cfg.Upstream)
+	}
 	if cfg.Policy.Lifecycle != "pool" || cfg.Policy.PoolSize != 2 || cfg.Policy.Scheduler != "weighted" {
 		t.Fatalf("policy = %+v", cfg.Policy)
 	}
-	if cfg.Policy.ResumeWindow != 90 || cfg.Policy.QueueTimeout != 10 {
-		t.Fatalf("durations = %+v", cfg.Policy)
+	if cfg.Policy.ResumeWindow != 90 || cfg.Policy.QueueTimeout != 10 || cfg.Policy.MaxHops != 2 {
+		t.Fatalf("policy durations = %+v", cfg.Policy)
 	}
 	if !cfg.Billing.Enabled || cfg.Billing.Metering != "count" {
 		t.Fatalf("billing = %+v", cfg.Billing)
 	}
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("Validate: %v", err)
+	}
+}
+
+func TestLoadGatewayRejectsMissingEngine(t *testing.T) {
+	path := writeTemp(t, "gateway.toml", `
+[engine]
+path = "/does/not/exist"
+`)
+	cfg, err := config.LoadGateway(path)
+	if err != nil {
+		t.Fatalf("LoadGateway: %v", err)
+	}
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected a missing engine path to fail validation")
 	}
 }
 
@@ -158,6 +182,60 @@ func TestWriteShellConfigRoundTrip(t *testing.T) {
 	}
 	if out.Addr != in.Addr || out.Token != in.Token || out.ReconnectWindow != in.ReconnectWindow {
 		t.Fatalf("round trip mismatch: %+v", out)
+	}
+}
+
+func TestWriteGatewayConfigRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "gateway.toml")
+	enginePath := fakeExecutable(t)
+	in := gateway.DefaultConfig()
+	in.Listen = "0.0.0.0:9001"
+	in.Token = "tok"
+	in.Engine = gateway.EngineConfig{
+		Path:         enginePath,
+		Type:         "pikafish",
+		MaxSessions:  4,
+		ReadyTimeout: 20 * time.Second,
+		Options:      map[string]string{"Threads": "8"},
+	}
+	in.Upstream = gateway.UpstreamConfig{URL: "http://boss:11717", Token: "up", Interval: 15 * time.Second}
+	in.Backends = []gateway.BackendConfig{{Addr: "peer:11717", EngineType: "stockfish"}}
+	if err := config.WriteGatewayConfig(path, in); err != nil {
+		t.Fatalf("WriteGatewayConfig: %v", err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat: %v", err)
+	}
+	if mode := info.Mode().Perm(); mode != 0o600 {
+		t.Fatalf("mode = %o, want 600", mode)
+	}
+	out, err := config.LoadGateway(path)
+	if err != nil {
+		t.Fatalf("LoadGateway: %v", err)
+	}
+	if out.Listen != in.Listen || out.Token != in.Token {
+		t.Fatalf("round trip mismatch: %+v", out)
+	}
+	if out.Engine.Path != enginePath || out.Engine.MaxSessions != 4 || out.Engine.Options["Threads"] != "8" {
+		t.Fatalf("engine mismatch: %+v", out.Engine)
+	}
+	if out.Upstream.URL != in.Upstream.URL || out.Upstream.Interval != 15*time.Second {
+		t.Fatalf("upstream mismatch: %+v", out.Upstream)
+	}
+	if len(out.Backends) != 1 || out.Backends[0].Addr != "peer:11717" {
+		t.Fatalf("backends mismatch: %+v", out.Backends)
+	}
+}
+
+func TestDefaultStatePath(t *testing.T) {
+	if got := config.DefaultStatePath(""); got != "gateway-state.json" {
+		t.Fatalf("no config = %q", got)
+	}
+	got := config.DefaultStatePath("/etc/uci_hub/gw2.toml")
+	if got != "/etc/uci_hub/gw2-state.json" {
+		t.Fatalf("derived = %q", got)
 	}
 }
 
