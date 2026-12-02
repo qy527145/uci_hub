@@ -1,0 +1,7 @@
+# shell.toml — user-side (or Gateway-spawned) stdio <-> uci_net shell.
+# --addr / $UCI_HUB_ADDR override addr, so a Gateway can point it at any node.
+addr = "gateway.example.com:1717"
+token = ""
+reconnect_window = "60s"
+ping_interval = "20s"
+idle_timeout = "60s"

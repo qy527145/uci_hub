@@ -1,0 +1,31 @@
+# gateway.toml — sessions, auth, scheduling, billing.
+role = "gateway"
+listen = "0.0.0.0:1717"
+token = ""
+
+# Downstream compute servers. A backend may be another Gateway (cascade).
+[[backends]]
+addr = "nodeA:1717"
+engine_type = "pikafish"
+weight = 2
+max_sessions = 4
+
+[[backends]]
+addr = "nodeB:1717"
+engine_type = "stockfish"
+weight = 1
+
+[policy]
+lifecycle = "on_demand"     # on_demand | pool
+pool_size = 0               # lifecycle = "pool" only
+allocation = "exclusive"    # exclusive | queue | quota
+scheduler = "least_load"    # round_robin | least_load | affinity | weighted
+resume_window = "60s"
+queue_timeout = "30s"
+# shell_path = "/usr/local/bin/uci_hub"   # literal Shell_g backends (default: direct uci_net)
+
+
+[billing]
+enabled = false
+metering = "duration"       # duration | count
+file = ""

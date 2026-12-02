@@ -1,0 +1,15 @@
+# node.toml — compute server. One engine per session, no session persistence.
+role = "node"
+listen = "0.0.0.0:1717"
+token = ""
+engine_path = "ENGINE_PATH"     # pikafish / stockfish binary
+engine_type = "pikafish"        # affinity label for the Gateway scheduler
+max_sessions = 4
+queueing = false
+queue_timeout = "30s"
+ready_timeout = "30s"
+
+[options]
+Threads = "8"
+Hash = "1024"
+# EvalFile = "NNUE_PATH"

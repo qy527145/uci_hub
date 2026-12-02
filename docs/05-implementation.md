@@ -1,0 +1,73 @@
+# 实现说明
+
+> 本文记录 [01-architecture.md](./01-architecture.md) 与 [02-protocol.md](./02-protocol.md) 的落地形态、关键取舍，以及路线图各阶段的验证方式。协议的唯一真源是 [`internal/protocol`](../internal/protocol)。
+
+## 1. 模块与文档的对应
+
+| 文档模块 | 实现 |
+|---------|------|
+| `internal/protocol` | 帧（大端 uint32 长度 + JSON 信封）、消息类型、`State` 快照、会话 ID |
+| `internal/transport` | `Transport` / `Conn` / `Listener` 接口 + TCP 实现 |
+| `internal/uci` | UCI 行分类、`setoption` 解析、`bestmove`/`info` 识别 |
+| `internal/session` | 状态跟踪器：选项集合、`ucinewgame`、最后一条 `position` |
+| `internal/engine` | UCI 引擎子进程：stdin/stdout 行管道、超长行、退出与 kill |
+| `internal/shell` | stdio ↔ uci_net、握手透传、断线重连、本地降级、快照重放 |
+| `internal/node` | uci_net 服务端 + 每会话一个引擎、`isready` 探活、崩溃重启 |
+| `internal/gateway` | 会话注册表、保留窗口、补发、故障切换、调度、池化、计费 |
+| `internal/remote` | uci_net 客户端（Shell 与 Gateway 级联共用） |
+| `scripts/install-node.sh` | node 一键部署：装二进制、拉引擎/NNUE、写配置、装服务、打印接入提示 |
+
+## 2. 协议落地细节
+
+- **帧**：`length(uint32, 大端) + payload(JSON)`，单帧上限 16 MiB。
+- **UCI 负载**：`UCI_IN` / `UCI_OUT` 的 `payload` 是 JSON 字符串，行内容逐字节保留；控制消息的 `payload` 是 JSON 对象。
+- **会话 ID**：`WELCOME` 分配 UUIDv4；`RESUME` 必须携带**旧会话**的 ID（不是新连接刚拿到的 ID）。
+- **序号**：`UCI_OUT` 的 `seq` 由服务端（Node 或 Gateway）按会话单调递增。Gateway 在保留窗口内缓存最近 4096 行，重连时补发 `seq > last_seq`；客户端落后太多则回 `RESUME_MISS`，要求状态重放。
+- **鉴权**：`WELCOME` 带 `auth_required`；客户端据此决定是否必须发 `AUTH`。token 比较使用常量时间比较。
+- **保活**：客户端周期性 `PING`，服务端回 `PONG`；双方读超时（默认 120s）远大于 ping 间隔（默认 20s）。
+
+## 3. 会话恢复的两条路径
+
+1. **界面 ↔ Gateway 断开**：Gateway 保留后端与引擎，窗口内（默认 60s）不回收；`RESUME` 命中后直接挂接并补发缓冲输出，长思考结果不丢。
+2. **Gateway ↔ 下游断开**：Gateway 用自己记录的 `options + ucinewgame + position` 快照在另一台后端上重放，对上游只表现为一条 `info string uci_hub: backend restored` 提示（或 `backend unavailable`）。
+
+Node 自身不做任何持久化，`RESUME` 在 Node 上永远返回 `RESUME_MISS`——符合"算力服务器保持傻"的定位。
+
+Shell 侧：重连后先 `RESUME(last_seq)`；未命中则 `REPLAY` 本地快照。首次连接尚未建立时，`uci` / `isready` 会短暂缓冲（默认 1s，且不超过 `reconnect_window`），以便把真实引擎的 `id` / `option` 透传给界面；只有连接丢失或等待超时后才本地兜底应答，避免界面卡死。
+
+## 4. 级联
+
+两种形态都实现了：
+
+- **直接拨号（默认）**：Gateway 把下游 Node 或 Gateway 当作 uci_net 对端，用与 Shell 相同的客户端逻辑（`internal/remote`）建立会话。上游不知道下游背后是真引擎还是另一层 Gateway。
+- **真实 Shell_g 进程**：配置 `[policy] shell_path = "/usr/local/bin/uci_hub"` 后，Gateway 为每个会话启动 `uci_hub shell --addr <backend>`，把它的 stdio 当普通 UCI 引擎管理。这是架构文档里"级联 = 把一个 Shell 插进 Gateway 的引擎位"的字面形态。
+
+## 5. 策略点（机制 vs 策略）
+
+| 策略点 | 实现 |
+|--------|------|
+| 生命周期 | `on_demand`（默认）/ `pool`（预热 N 个下游会话） |
+| 分配 | `exclusive`：满即报错；`queue` / `quota`：在 `queue_timeout` 内等待空位 |
+| 调度 | `round_robin` / `least_load` / `weighted` / `affinity`（按 `HELLO.engine_type` 匹配） |
+| 鉴权 | 共享 token；空值即个人自建模式 |
+| 计费 | `duration` / `count`，统计 `go` 次数、`bestmove` 次数、搜索时长；写日志或 JSONL 文件 |
+| 恢复 | `resume_window`；Node 默认不保留 |
+
+## 6. 路线图验证
+
+| 阶段 | 状态 | 验证 |
+|------|------|------|
+| 0/1 协议 + TCP | ✅ | `internal/protocol`、`internal/transport` 单测 |
+| 2 Node | ✅ | `TestNodeEndToEnd`、`TestNodeRestartsCrashedEngine` |
+| 3 端到端 | ✅ | `TestGatewayPassthroughAndResume` |
+| 4 Shell 可用 | ✅ | `TestShellEndToEnd`（真实 stdio 管道） |
+| 5 会话恢复 | ✅ | Gateway 保留/补发、过期重放、Shell 网关重启后重放 |
+| 6 级联 + 池化 + 路由 | ✅ | `TestGatewayCascade`、`TestGatewayFailovers*`、调度器单测、`TestGatewayPoolPrewarmsBackends` |
+| 7 多租户切面 | ◐ | token + 用量计量已具备；配额/隔离按 `max_sessions` 与排队策略表达，未做独立租户账本 |
+
+## 7. 已知取舍
+
+- **控制消息用 JSON**：可读、调试友好；单条 `info` 量级下开销可忽略。若将来吞吐成为瓶颈，可换二进制编码而不动消息语义。
+- **一条会话一条 uci_net 连接**：保留 `session_id` / `seq` 字段，为将来的干线多路复用留口；当前不做。
+- **stdio 接缝丢元数据**：Gateway ↔ Shell 之间只有 UCI，端到端租户身份过不了这道缝；当前用启动参数 token 与后端配置解决，跨级联记账留待后续。
+- **`quit` 即退**：Shell 收到 `quit` 立刻关闭连接，不再等待在途输出（与 UCI 语义一致）；用管道一次性灌命令时建议在 `quit` 前留出读取时间。

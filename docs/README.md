@@ -6,5 +6,6 @@
 - [02-protocol.md](./02-protocol.md) — `uci_net` 协议草案：帧结构、消息模型与类型、会话状态快照、保活。
 - [03-deployment.md](./03-deployment.md) — 部署形态、一键脚本、Shell/Node/Gateway 配置草案。
 - [04-roadmap.md](./04-roadmap.md) — 落地路线图与里程碑。
+- [05-implementation.md](./05-implementation.md) — 实现与文档的对应、协议落地细节、已知取舍。
 
-> 文档记录的是设计决策与头脑风暴结论，具体实现在新仓库中进行。协议的唯一真源最终以 `internal/protocol` 的实现为准。
+> 实现已在本仓库中：单二进制 `uci_hub`，profile 为 `shell` / `node` / `gateway`。协议的唯一真源是 [`internal/protocol`](../internal/protocol)。
