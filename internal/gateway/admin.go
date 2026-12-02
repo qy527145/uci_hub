@@ -83,7 +83,7 @@ func (g *Server) loadState(path string) {
 }
 
 // saveState persists the current admin-visible config. The synthetic local
-// backend and lease-based registrations are deliberately excluded: both are
+// backend and inbound provider links are deliberately excluded: both are
 // derived from live state and must not be resurrected after a restart.
 func (g *Server) saveState() {
 	if g.stateFile == "" {
@@ -95,7 +95,7 @@ func (g *Server) saveState() {
 		Policy:   g.cfg.Policy,
 	}
 	for _, b := range g.backends {
-		if b.local || b.dynamic {
+		if b.local || b.provider {
 			continue
 		}
 		st.Backends = append(st.Backends, b.cfg)
@@ -129,16 +129,12 @@ func (g *Server) AddBackend(cfg BackendConfig) error {
 	g.mu.Lock()
 	for _, b := range g.backends {
 		if b.cfg.Addr == cfg.Addr {
-			if !b.dynamic {
+			if b.provider {
 				g.mu.Unlock()
-				return errors.New("backend already exists")
+				return errors.New("addr is used by an inbound provider node; use a different addr")
 			}
-			// Promote a registration to a static backend.
-			b.dynamic = false
-			b.expires = time.Time{}
-			b.cfg = cfg
-			removed = true
-			break
+			g.mu.Unlock()
+			return errors.New("backend already exists")
 		}
 	}
 	if !removed {
@@ -254,7 +250,6 @@ func (g *Server) registerAdminRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/policy", wrap(g.apiPolicy))
 	mux.HandleFunc("/api/guide", wrap(g.apiGuide))
 	mux.HandleFunc("/api/server-guide", wrap(g.apiServerGuide))
-	mux.HandleFunc("/api/register", wrap(g.apiRegister))
 	mux.HandleFunc("/api/backends/probe", wrap(g.apiProbeBackend))
 	mux.HandleFunc("/api/billing", wrap(g.apiBilling))
 	mux.HandleFunc("/api/tenants", wrap(g.apiTenants))
@@ -312,7 +307,8 @@ func (g *Server) apiBackends(rw http.ResponseWriter, r *http.Request) {
 				Sessions:   b.Load(),
 				Available:  b.Available(),
 				Local:      b.Local(),
-				Dynamic:    b.Dynamic(),
+				Provider:   b.Provider(),
+				Slots:      b.SlotCount(),
 				Healthy:    healthy,
 				LastError:  lastErr,
 			}
@@ -431,33 +427,27 @@ func (g *Server) apiGuide(rw http.ResponseWriter, r *http.Request) {
 }
 
 // apiServerGuide returns everything needed to attach another machine to this
-// Gateway as compute. The page it feeds is the server-side counterpart of the
-// client onboarding page.
+// Gateway as compute. The compute machine dials in and declares Role
+// "provider"; the hub never dials it, so no address has to be advertised and
+// no registration endpoint exists.
 func (g *Server) apiServerGuide(rw http.ResponseWriter, r *http.Request) {
-	wsScheme, httpScheme := "ws", "http"
+	wsScheme := "ws"
 	if r.TLS != nil {
-		wsScheme, httpScheme = "wss", "https"
+		wsScheme = "wss"
 	}
-	host := r.Host
-	wsURL := wsScheme + "://" + host
-	registerURL := httpScheme + "://" + host + "/api/register"
+	wsURL := wsScheme + "://" + r.Host
 	token := g.cfg.Token
 	tokenFlag := ""
-	tokenHeader := ""
 	tokenLine := ""
 	if token != "" {
 		tokenFlag = " --upstream-token " + token
-		tokenHeader = "\n  -H 'Authorization: Bearer " + token + "' \\"
 		tokenLine = "token = \"" + token + "\"\n"
 	}
 
-	initCmd := "./uci_gateway init --upstream " + wsURL +
+	initCmd := "./uci_gateway init --upstream " + wsURL + " --upstream-mode provider" +
 		" --engine-path ENGINE_PATH --engine-type pikafish" + tokenFlag
 	configTOML := "[engine]\npath = \"ENGINE_PATH\"\ntype = \"pikafish\"\nmax_sessions = 4\n\n" +
-		"[upstream]\nurl = \"" + wsURL + "\"\n" + tokenLine
-	curlCmd := "curl -fsS -X POST " + registerURL + " \\\n" +
-		"  -H 'Content-Type: application/json'" + tokenHeader + " \\\n" +
-		"  -d '{\"addr\":\"COMPUTE_HOST:11717\",\"engine_type\":\"pikafish\",\"capacity\":4,\"ttl_seconds\":60}'"
+		"[upstream]\nurl = \"" + wsURL + "\"\nmode = \"provider\"\n" + tokenLine
 	installCmd := "GATEWAY_BIN=./uci_gateway ENGINE_PATH=/opt/pikafish ENGINE_NAME=pikafish" +
 		" UPSTREAM_URL=" + wsURL
 	if token != "" {
@@ -466,17 +456,15 @@ func (g *Server) apiServerGuide(rw http.ResponseWriter, r *http.Request) {
 	installCmd += " sh scripts/install-gateway.sh"
 
 	writeJSON(rw, http.StatusOK, map[string]any{
-		"ws_url":       wsURL,
-		"register_url": registerURL,
-		"auth":         token != "",
-		"init_cmd":     initCmd,
-		"run_cmd":      "./uci_gateway",
-		"config_toml":  configTOML,
-		"curl_cmd":     curlCmd,
-		"install_cmd":  installCmd,
-		"health_sec":   g.CurrentPolicy().HealthInterval,
-		"version":      protocolVersion(),
-		"downloads":    listDownloads("uci_gateway"),
+		"ws_url":      wsURL,
+		"auth":        token != "",
+		"init_cmd":    initCmd,
+		"run_cmd":     "./uci_gateway",
+		"config_toml": configTOML,
+		"install_cmd": installCmd,
+		"slots":       g.desiredSlots(),
+		"version":     protocolVersion(),
+		"downloads":   listDownloads("uci_gateway"),
 	})
 }
 

@@ -18,11 +18,11 @@
 | `uci_shell` | UCI（stdio，界面或上游 Gateway 的引擎位） | uci_net 客户端（WebSocket） |
 | `uci_gateway` | HTTP 控制台 + 管理 API + WS uci_net 服务端 | 本地 UCI 引擎进程（配置 `[engine]` 时），或下游 Gateway（WebSocket） |
 
-原来独立的 `node` 角色已并入 gateway：**配了 `[engine] engine_path` 的 gateway 就是算力服务器，没配就是纯调度器**。一个 gateway 可以同时是控制台、调度者、本地算力和别人的算力；通过 `[upstream]` 可选地把自己注册到上游 gateway。
+原来独立的 `node` 角色已并入 gateway：**配了 `[engine] engine_path` 的 gateway 就是算力服务器，没配就是纯调度器**。一个 gateway 可以同时是控制台、调度者、本地算力和别人的算力；通过 `[upstream]` 主动拨入上游并声明为 `provider`。连接方向由网络可达性决定：公网 gateway 只接受连接，内网的 Shell 和算力机都拨进来。
 
 传输只剩 WebSocket，`uci_net` 每条 WS 二进制帧承载一个 JSON 信封，不再有长度前缀分帧。地址可省略协议前缀，`HOST:PORT` 按 `ws://HOST:PORT` 处理。
 
-已落地：WS 传输、单端口（控制台 + 管理 API + `/ucinet`）、握手透传、会话状态快照（`setoption` / `ucinewgame` / `position`）、保留窗口 + `seq` 补发、`RESUME` / `REPLAY` 恢复、后端故障切换重放、四种调度器、on-demand / pool 生命周期、独占/排队分配、本地引擎（每会话一个进程）、上游注册 + 租约淘汰 + **主动探活**、跳数上限、服务端接入引导、Gateway 侧计量、token 鉴权、引擎崩溃自动重建、级联。
+已落地：WS 传输、单端口（控制台 + 管理 API + `/ucinet`）、握手透传、会话状态快照（`setoption` / `ucinewgame` / `position`）、保留窗口 + `seq` 补发、`RESUME` / `REPLAY` 恢复、后端故障切换重放、四种调度器、on-demand / pool 生命周期、独占/排队分配、本地引擎（每会话一个进程）、拨入式算力（连接即注册、连接即健康）、provider 槽位池、静态后端主动探活、跳数上限、服务端接入引导、Gateway 侧计量、token 鉴权、引擎崩溃自动重建、级联。
 
 ## 构建
 

@@ -12,7 +12,8 @@ export interface BackendStatus {
   sessions: number
   available: boolean
   local?: boolean
-  dynamic?: boolean
+  provider?: boolean
+  slots?: number
   healthy?: boolean
   last_probe?: string
   last_error?: string
@@ -66,14 +67,12 @@ export interface Guide {
 
 export interface ServerGuide {
   ws_url: string
-  register_url: string
   auth: boolean
   init_cmd: string
   run_cmd: string
   config_toml: string
-  curl_cmd: string
   install_cmd: string
-  health_sec: number
+  slots: number
   version: string
   downloads: string[]
 }

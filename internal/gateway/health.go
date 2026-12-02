@@ -9,11 +9,12 @@ import (
 	"uci_hub/internal/transport"
 )
 
-// Active health probing. A registration lease proves a peer still announces
-// itself; it does not prove the peer can serve. Probes close that gap with a
-// plain WS handshake: HELLO / WELCOME / CLOSE. The peer's session handler only
-// spawns an engine on the first UCI command, so a probe costs no engine and no
-// session slot.
+// Active health probing, for statically configured backends only. A provider
+// link proves itself by staying open, so it never shows up here; a static
+// [[backends]] entry is just an address, and an address can go stale. Probes
+// close that gap with a plain WS handshake: HELLO / WELCOME / CLOSE. The peer's
+// session handler only spawns an engine on the first UCI command, so a probe
+// costs no engine and no session slot.
 func (g *Server) healthLoop(ctx context.Context) {
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()

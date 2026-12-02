@@ -1,8 +1,12 @@
 // Package protocol is the single source of truth for the uci_net wire
 // protocol: frame layout, message envelope, and typed payloads.
 //
-// uci_net is deliberately a strict client/server protocol. The only client
-// implementation is the Shell; the only servers are Node and Gateway.
+// uci_net separates the transport direction from the session role. Either end
+// may open the connection (a leaf behind NAT always has to), and HELLO declares
+// which side consumes engine output: "consumer" sends UCI_IN and reads
+// UCI_OUT, "provider" does the opposite. Shells are always consumers; a
+// compute Gateway dialing its hub is a provider. The default is consumer, so
+// a peer that does not send Role behaves exactly as before.
 package protocol
 
 import (
@@ -17,6 +21,11 @@ const (
 	Version = "uci_net/1"
 	// Agent identifies this implementation.
 	Agent = "uci_hub/0.1.0"
+	// Roles negotiated in HELLO/WELCOME. RoleConsumer sends UCI_IN and reads
+	// UCI_OUT; RoleProvider receives UCI_IN and answers with UCI_OUT.
+	RoleConsumer = "consumer"
+	RoleProvider = "provider"
+
 	// MaxPayload bounds a single WebSocket message. UCI info lines are long
 	// but never this long; the cap keeps a hostile peer from allocating
 	// unbounded memory.
@@ -111,14 +120,22 @@ func (m *Message) Decode(v any) error {
 	return nil
 }
 
-// Hello is sent by a Shell (or by a Gateway dialing a downstream peer)
-// immediately after connecting.
+// Hello is sent by whichever end opened the connection, immediately after
+// connecting.
 type Hello struct {
 	Version    string `json:"version"`
-	Client     string `json:"client"`                // "shell" / "gateway"
+	Client     string `json:"client"`                // "shell" / "gateway" / "probe"
+	Role       string `json:"role,omitempty"`        // "consumer" (default) / "provider"
 	EngineType string `json:"engine_type,omitempty"` // affinity hint
+	// NodeID is stable across reconnects and identifies the machine, not the
+	// connection: a provider that opens N links is aggregated into one backend.
+	// Required when Role is "provider".
+	NodeID string `json:"node_id,omitempty"`
+	// Capacity is a provider's total concurrent-session capacity, announced
+	// once per link. The hub uses it as the aggregated backend's max_sessions.
+	Capacity int `json:"capacity,omitempty"`
 	// Hops counts gateways already traversed. A Shell sends 0; each Gateway
-	// that forwards increments it so registration loops cannot spin forever.
+	// that forwards increments it so dialing loops cannot spin forever.
 	Hops int `json:"hops,omitempty"`
 }
 
@@ -130,9 +147,13 @@ type Welcome struct {
 	SessionID    string `json:"session_id"`
 	AuthRequired bool   `json:"auth_required,omitempty"`
 	// Capacity is the server's advertised concurrent-session capacity for
-	// this engine type (0 = unlimited/unknown). Registration uses it so an
-	// upstream Gateway does not have to be told the number by hand.
+	// this engine type (0 = unlimited/unknown).
 	Capacity int `json:"capacity,omitempty"`
+	// Role echoes the role the server accepted.
+	Role string `json:"role,omitempty"`
+	// Slots tells a provider how many links the hub currently wants from it
+	// (0 = keep as many as you announced). The hub schedules, so it decides.
+	Slots int `json:"slots,omitempty"`
 }
 
 // Auth carries a bearer token. It is sent after WELCOME when the server

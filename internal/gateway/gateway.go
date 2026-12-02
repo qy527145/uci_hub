@@ -80,7 +80,10 @@ func (c *Config) Validate() error {
 	}
 	if c.Upstream.URL != "" {
 		if c.Upstream.Interval <= 0 {
-			c.Upstream.Interval = 15 * time.Second
+			c.Upstream.Interval = time.Second
+		}
+		if c.Upstream.Mode == "" {
+			c.Upstream.Mode = "provider"
 		}
 	}
 	switch c.Policy.Lifecycle {
@@ -257,31 +260,43 @@ func (g *Server) Close() error {
 	for _, c := range conns {
 		_ = c.Close()
 	}
+	g.closeProviderSlots()
 	if g.pool != nil {
 		g.pool.close()
 	}
 	return nil
 }
 
-func (g *Server) handleConn(ctx context.Context, conn transport.Conn) {
+// handleConn runs the handshake and then either hands the connection to a
+// provider slot pool (returns true: the caller must not close it) or runs a
+// consumer session until the peer goes away (returns false).
+func (g *Server) handleConn(ctx context.Context, conn transport.Conn) (transferred bool) {
 	_ = conn.SetReadDeadline(time.Now().Add(30 * time.Second))
 	helloMsg, err := readExpect(conn, protocol.TypeHello)
 	if err != nil {
 		g.log.Debug("gateway: handshake failed", "err", err)
-		return
+		return false
 	}
 	var hello protocol.Hello
 	if err := helloMsg.Decode(&hello); err != nil {
 		_ = sendError(conn, "bad HELLO: "+err.Error())
-		return
+		return false
 	}
 	if !protocol.CompatibleVersion(hello.Version) {
 		_ = sendError(conn, fmt.Sprintf("incompatible protocol %q", hello.Version))
-		return
+		return false
 	}
-	if hello.Hops > g.CurrentPolicy().MaxHops {
+	role := hello.Role
+	if role == "" {
+		role = protocol.RoleConsumer
+	}
+	if role != protocol.RoleConsumer && role != protocol.RoleProvider {
+		_ = sendError(conn, "unknown role "+role)
+		return false
+	}
+	if role == protocol.RoleConsumer && hello.Hops > g.CurrentPolicy().MaxHops {
 		_ = sendError(conn, fmt.Sprintf("hop limit exceeded (%d > %d)", hello.Hops, g.CurrentPolicy().MaxHops))
-		return
+		return false
 	}
 
 	engineCfg := g.LocalEngine()
@@ -293,10 +308,12 @@ func (g *Server) handleConn(ctx context.Context, conn transport.Conn) {
 		SessionID:    sessionID,
 		AuthRequired: g.cfg.Token != "",
 		Capacity:     engineCfg.MaxSessions,
+		Role:         role,
+		Slots:        hello.Capacity,
 	})
 	welcome.SessionID = sessionID
 	if err := conn.WriteMessage(welcome); err != nil {
-		return
+		return false
 	}
 
 	if g.cfg.Token != "" {
@@ -304,7 +321,7 @@ func (g *Server) handleConn(ctx context.Context, conn transport.Conn) {
 		authMsg, err := readExpect(conn, protocol.TypeAuth)
 		if err != nil {
 			_ = conn.WriteMessage(&protocol.Message{Type: protocol.TypeAuthFail, Error: "authentication required"})
-			return
+			return false
 		}
 		var auth protocol.Auth
 		_ = authMsg.Decode(&auth)
@@ -312,9 +329,13 @@ func (g *Server) handleConn(ctx context.Context, conn transport.Conn) {
 			fail := protocol.MustJSON(protocol.TypeAuthFail, protocol.AuthResult{OK: false, Reason: "invalid token"})
 			fail.Error = "invalid token"
 			_ = conn.WriteMessage(fail)
-			return
+			return false
 		}
 		_ = conn.WriteMessage(protocol.MustJSON(protocol.TypeAuthOK, protocol.AuthResult{OK: true}))
+	}
+
+	if role == protocol.RoleProvider {
+		return g.acceptProvider(conn, hello)
 	}
 
 	cur := newSession(g, sessionID, conn, hello.EngineType, hello.Hops, hello.Client == "probe")
@@ -329,7 +350,7 @@ func (g *Server) handleConn(ctx context.Context, conn transport.Conn) {
 		m, err := conn.ReadMessage()
 		if err != nil {
 			g.log.Debug("gateway: connection closed", "session", cur.id, "err", err)
-			return
+			return false
 		}
 		switch m.Type {
 		case protocol.TypeUCIIn:
@@ -345,7 +366,7 @@ func (g *Server) handleConn(ctx context.Context, conn transport.Conn) {
 			if isQuit(line) {
 				cur.close("client quit")
 				cur = nil
-				return
+				return false
 			}
 		case protocol.TypeResume:
 			var resume protocol.Resume
@@ -383,7 +404,7 @@ func (g *Server) handleConn(ctx context.Context, conn transport.Conn) {
 		case protocol.TypeClose:
 			cur.close("client closed")
 			cur = nil
-			return
+			return false
 		case protocol.TypeAuth:
 			_ = conn.WriteMessage(protocol.MustJSON(protocol.TypeAuthOK, protocol.AuthResult{OK: true}))
 		default:
@@ -440,6 +461,13 @@ func (g *Server) dialBackend(ctx context.Context, engineType string, hops int) (
 }
 
 func (g *Server) dial(ctx context.Context, b *Backend, engineType string, hops int) (*backendSession, error) {
+	if b.Provider() {
+		ep := b.takeSlot()
+		if ep == nil {
+			return nil, errCapacity
+		}
+		return &backendSession{backend: b, client: ep}, nil
+	}
 	if b.local {
 		client, err := g.spawnLocal(g.LocalEngine())
 		if err != nil {

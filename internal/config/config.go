@@ -84,10 +84,11 @@ type engineFile struct {
 }
 
 type upstreamFile struct {
-	URL           string `toml:"url"`
-	Token         string `toml:"token"`
-	AdvertiseAddr string `toml:"advertise_addr"`
-	Interval      string `toml:"interval"`
+	URL      string `toml:"url"`
+	Token    string `toml:"token"`
+	Mode     string `toml:"mode"` // "provider" (default) | "off"
+	NodeID   string `toml:"node_id"`
+	Interval string `toml:"interval"`
 }
 
 type policyFile struct {
@@ -136,9 +137,10 @@ func LoadGateway(path string) (gateway.Config, error) {
 		return cfg, err
 	}
 	cfg.Upstream = gateway.UpstreamConfig{
-		URL:           f.Upstream.URL,
-		Token:         f.Upstream.Token,
-		AdvertiseAddr: f.Upstream.AdvertiseAddr,
+		URL:    f.Upstream.URL,
+		Token:  f.Upstream.Token,
+		Mode:   f.Upstream.Mode,
+		NodeID: f.Upstream.NodeID,
 	}
 	if cfg.Upstream.Interval, err = parseDur(f.Upstream.Interval, 0); err != nil {
 		return cfg, err
@@ -342,9 +344,10 @@ func WriteGatewayConfig(path string, cfg gateway.Config) error {
 			MaxSessions: cfg.Engine.MaxSessions,
 		},
 		Upstream: upstreamFile{
-			URL:           cfg.Upstream.URL,
-			Token:         cfg.Upstream.Token,
-			AdvertiseAddr: cfg.Upstream.AdvertiseAddr,
+			URL:    cfg.Upstream.URL,
+			Token:  cfg.Upstream.Token,
+			Mode:   cfg.Upstream.Mode,
+			NodeID: cfg.Upstream.NodeID,
 		},
 		Policy: policy,
 		Billing: billingFile{

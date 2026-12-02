@@ -21,22 +21,23 @@ ready_timeout = "30s"
 # Hash = "1024"
 # EvalFile = "NNUE_PATH"
 
-# Downstream compute: another gateway (cascade) or a machine that registered
-# itself. A backend may also be reached through registration below.
+# Static downstream compute: another gateway (cascade) that this one can dial.
+# Machines that cannot be dialed should use [upstream] below instead.
 # [[backends]]
 # addr = "gwB:11717"
 # engine_type = "stockfish"
 # weight = 1
 # max_sessions = 4
 
-# Register this gateway as compute of an upstream gateway. Registration is an
-# optional background lease; failure to reach the upstream never affects local
-# serving. advertise_addr defaults to the first non-loopback address.
+# Dial an upstream gateway and serve it as compute. The upstream never dials
+# back, so this works from behind NAT: the link itself is the registration.
+# One link per session slot (max_sessions links in total).
 [upstream]
 url = ""
 token = ""
-advertise_addr = ""
-interval = "15s"
+mode = "provider"             # provider (default) | off
+node_id = ""                  # derived from hostname + listen + engine type
+interval = "1s"               # initial reconnect backoff, doubling to 30s
 
 [policy]
 lifecycle = "on_demand"     # on_demand | pool

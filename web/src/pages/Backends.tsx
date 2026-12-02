@@ -149,7 +149,7 @@ export default function Backends() {
 
       <Card
         title="算力后端"
-        subtitle="下游 Gateway，或通过注册自动加入的算力节点。修改立即生效并持久化。"
+        subtitle="静态下游，或由算力机主动拨入的 provider 节点。静态修改立即生效并持久化。"
         actions={<Button variant="primary" onClick={() => setOpen(true)}>+ 添加后端</Button>}
       >
         <Table headers={['地址', '来源', '引擎类型', '容量', '健康', '状态', '操作']}>
@@ -162,8 +162,8 @@ export default function Backends() {
                 <Td>
                   {b.local ? (
                     <Badge tone="brass">本地引擎</Badge>
-                  ) : b.dynamic ? (
-                    <Badge tone="amber">注册</Badge>
+                  ) : b.provider ? (
+                    <Badge tone="amber">拨入 · {b.slots ?? 0} 槽</Badge>
                   ) : (
                     <Badge tone="slate">静态</Badge>
                   )}

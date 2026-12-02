@@ -17,7 +17,10 @@ import (
 
 // Config controls a client connection.
 type Config struct {
-	Client       string // "shell" / "gateway"
+	Client       string // "shell" / "gateway" / "probe"
+	Role         string // "" / "consumer" (default) / "provider"
+	NodeID       string // required when Role is "provider"
+	Capacity     int    // provider's total concurrent-session capacity
 	Token        string
 	EngineType   string
 	Hops         int // gateways already traversed before this hop
@@ -83,7 +86,10 @@ func Dial(ctx context.Context, t transport.Transport, addr string, cfg Config) (
 	hello := protocol.MustJSON(protocol.TypeHello, protocol.Hello{
 		Version:    protocol.Version,
 		Client:     cfg.Client,
+		Role:       cfg.Role,
+		NodeID:     cfg.NodeID,
 		EngineType: cfg.EngineType,
+		Capacity:   cfg.Capacity,
 		Hops:       cfg.Hops,
 	})
 	if err := conn.WriteMessage(hello); err != nil {

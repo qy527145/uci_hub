@@ -91,7 +91,8 @@ Hash = "2048"
 [upstream]
 url = "https://boss.example:11717"
 token = "up"
-advertise_addr = "10.0.0.9:11717"
+mode = "provider"
+node_id = "compute-1"
 interval = "20s"
 
 [policy]
@@ -121,7 +122,7 @@ file = "/var/log/usage.jsonl"
 	if cfg.Engine.ReadyTimeout != 45*time.Second || cfg.Engine.Options["Threads"] != "12" {
 		t.Fatalf("engine details = %+v", cfg.Engine)
 	}
-	if cfg.Upstream.URL != "https://boss.example:11717" || cfg.Upstream.AdvertiseAddr != "10.0.0.9:11717" || cfg.Upstream.Interval != 20*time.Second {
+	if cfg.Upstream.URL != "https://boss.example:11717" || cfg.Upstream.Mode != "provider" || cfg.Upstream.NodeID != "compute-1" || cfg.Upstream.Interval != 20*time.Second {
 		t.Fatalf("upstream = %+v", cfg.Upstream)
 	}
 	if cfg.Policy.Lifecycle != "pool" || cfg.Policy.PoolSize != 2 || cfg.Policy.Scheduler != "weighted" {
@@ -199,7 +200,7 @@ func TestWriteGatewayConfigRoundTrip(t *testing.T) {
 		ReadyTimeout: 20 * time.Second,
 		Options:      map[string]string{"Threads": "8"},
 	}
-	in.Upstream = gateway.UpstreamConfig{URL: "http://boss:11717", Token: "up", Interval: 15 * time.Second}
+	in.Upstream = gateway.UpstreamConfig{URL: "http://boss:11717", Token: "up", Mode: "provider", NodeID: "compute-1", Interval: 15 * time.Second}
 	in.Backends = []gateway.BackendConfig{{Addr: "peer:11717", EngineType: "stockfish"}}
 	if err := config.WriteGatewayConfig(path, in); err != nil {
 		t.Fatalf("WriteGatewayConfig: %v", err)
@@ -221,7 +222,7 @@ func TestWriteGatewayConfigRoundTrip(t *testing.T) {
 	if out.Engine.Path != enginePath || out.Engine.MaxSessions != 4 || out.Engine.Options["Threads"] != "8" {
 		t.Fatalf("engine mismatch: %+v", out.Engine)
 	}
-	if out.Upstream.URL != in.Upstream.URL || out.Upstream.Interval != 15*time.Second {
+	if out.Upstream.URL != in.Upstream.URL || out.Upstream.Mode != "provider" || out.Upstream.NodeID != "compute-1" || out.Upstream.Interval != 15*time.Second {
 		t.Fatalf("upstream mismatch: %+v", out.Upstream)
 	}
 	if len(out.Backends) != 1 || out.Backends[0].Addr != "peer:11717" {

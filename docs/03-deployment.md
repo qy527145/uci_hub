@@ -9,7 +9,7 @@
 两个二进制，两个角色：
 
 - `uci_shell`：用户侧的空壳客户端，对棋类 GUI 而言就是一个"引擎 exe"。
-- `uci_gateway`：控制台 + 管理 API + WS uci_net 服务端。配了 `[engine] engine_path` 就是算力服务器；没配就是纯调度器。可选通过 `[upstream]` 注册到上游。
+- `uci_gateway`：控制台 + 管理 API + WS uci_net 服务端。配了 `[engine] engine_path` 就是算力服务器；没配就是纯调度器。可选通过 `[upstream]` 拨入上游，作为它的算力。
 
 原先的 `node` 角色已经并入 gateway：一台算力机现在跑的是"只开 `[engine]`、不开下游"的 gateway。
 
@@ -22,9 +22,9 @@
 1. **装运行时**：安装 `uci_gateway`（本地二进制或下载 release）。
 2. **拉引擎**：pikafish / stockfish 二进制 + NNUE 权重（`.nnue`），放到约定路径。
    - 平台与版权差异走占位参数：`ENGINE_URL`、`NNUE_URL`、`ENGINE_PATH`。
-3. **生成 `gateway.toml`**：监听地址、引擎路径、线程/Hash、最大并发、可选 `[upstream]`。
+3. **生成 `gateway.toml`**：监听地址、引擎路径、线程/Hash、最大并发、可选 `[upstream]`（拨入上游）。
 4. **装成后台服务**：systemd（Linux）/ launchd（macOS）/ nohup 兜底；开机自启、崩溃重拉。
-5. **打印接入提示**：如果没有配置上游注册，输出上游该怎么加一条 `[[backends]]`。
+5. **打印接入提示**：如果没有配置上游，输出上游该怎么加一条 `[[backends]]`。
 
 ---
 
@@ -80,12 +80,13 @@ addr        = "peerA:11717"
 engine_type = "pikafish"
 weight      = 2
 
-# 可选：注册到上游，作为它的算力
+# 可选：拨入上游，作为它的算力。上游不需要能访问本机。
 [upstream]
 url = "ws://boss:11717"
 token = ""
-# advertise_addr 留空时取第一个非环回地址
-interval = "15s"
+mode = "provider"   # provider（默认）| off
+node_id = ""        # 留空按主机名 + 监听地址 + 引擎类型派生，需跨重启稳定
+interval = "1s"     # 断线重连的初始退避，逐次翻倍，上限 30s
 
 [policy]
 lifecycle = "on_demand"   # on_demand | pool
@@ -126,4 +127,18 @@ uci_gateway --config ~/.config/uci_hub/sf.toml
 
 ## 5. 公网接入
 
-用 ngrok / frp 等内网穿透工具，把 gateway 的端口映射到公网，即可搭自己的云引擎。只需要暴露一个端口：控制台、管理 API 和 WS uci_net 共用它。
+只需要让**控制台所在的 Gateway** 有一个公网可达的端口：控制台、管理 API 和 WS uci_net 共用它。Shell 与算力 Gateway 都在内网也没关系，它们主动拨入：
+
+```
+            公网 Gateway（唯一暴露的节点）
+                 ↑              ↑
+        拨入     │              │   拨入（role=provider）
+    内网 Shell 客户端        内网算力 Gateway → 本地引擎
+```
+
+因此不需要 ngrok / frp / `ssh -R` 这类隧道。算力侧的接入方式就是 `[upstream] url = "ws://公网地址:11717"`：
+
+- 算力机开 `max_sessions` 条长连接，空闲连接停在中心的槽位池里。
+- 连接断开即视为容量减少，算力机按 `interval` 起步的指数退避重连；中心重启后所有算力机会自动回来。
+- 中心对 provider 后端不做探活；静态 `[[backends]]` 仍然周期探活。
+- 如果算力机与中心在同一局域网、中心能直连它，也同样建议用拨入模式，这样两种拓扑只有一条代码路径。

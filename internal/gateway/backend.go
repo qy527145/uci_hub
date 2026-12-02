@@ -6,6 +6,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"uci_hub/internal/remote"
 )
 
 // BackendConfig is one downstream compute server (or downstream Gateway, for
@@ -50,28 +52,25 @@ type BillingConfig struct {
 	File     string
 }
 
-// UpstreamConfig makes this Gateway register itself as a compute backend of
-// another Gateway. Registration is a background lease: failing to reach the
-// upstream never affects local serving.
+// UpstreamConfig points this Gateway at its hub. The Gateway dials out and
+// declares Role "provider": it supplies compute, the hub schedules it. This is
+// the only direction that works when both sides sit behind NAT, so it is the
+// default rather than an option.
 type UpstreamConfig struct {
-	URL           string        `json:"url" toml:"url"`
-	Token         string        `json:"token,omitempty" toml:"token"`
-	AdvertiseAddr string        `json:"advertise_addr,omitempty" toml:"advertise_addr"`
-	Interval      time.Duration `json:"interval,omitempty" toml:"-"`
+	URL   string `json:"url" toml:"url"`
+	Token string `json:"token,omitempty" toml:"token"`
+	// Mode is "provider" (default when URL is set) or "off".
+	Mode string `json:"mode,omitempty" toml:"mode"`
+	// NodeID identifies this machine across reconnects. Empty derives it from
+	// hostname, listen port and engine type.
+	NodeID string `json:"node_id,omitempty" toml:"node_id"`
+	// Interval is the initial reconnect backoff; it doubles up to 30s.
+	Interval time.Duration `json:"interval,omitempty" toml:"-"`
 }
 
-// Registration is the JSON body a compute Gateway POSTs to an upstream's
-// /api/register endpoint.
-type Registration struct {
-	Addr       string `json:"addr"`
-	EngineType string `json:"engine_type,omitempty"`
-	Capacity   int    `json:"capacity,omitempty"`
-	Version    string `json:"version,omitempty"`
-	TTLSeconds int    `json:"ttl_seconds,omitempty"`
-	// Token is what the upstream must present when it dials this node. The
-	// registrant sends its own serving token; without it an upstream with a
-	// token could never open a session on a registrant that also has one.
-	Token string `json:"token,omitempty"`
+// Enabled reports whether this Gateway should dial its hub.
+func (u UpstreamConfig) Enabled() bool {
+	return u.URL != "" && u.Mode != "off"
 }
 
 // Backend is the Gateway's view of one compute source: a local engine process
@@ -83,11 +82,12 @@ type Backend struct {
 	// local marks the synthetic backend backed by an engine process spawned
 	// by this Gateway. It is never persisted.
 	local bool
-	// dynamic marks a backend learned through registration. It is dropped
-	// when its lease expires and is never persisted.
-	dynamic  bool
-	lastSeen time.Time
-	expires  time.Time
+	// provider marks a backend made of inbound connections a compute Gateway
+	// dialed in with. It holds a pool of pre-negotiated links, is dropped when
+	// the last one closes, and is never persisted.
+	provider bool
+	nodeID   string
+	slots    chan *remote.Endpoint
 
 	mu       sync.Mutex
 	sessions int
@@ -113,8 +113,11 @@ func newBackend(cfg BackendConfig) *Backend {
 // Local reports whether this backend spawns engines in-process.
 func (b *Backend) Local() bool { return b.local }
 
-// Dynamic reports whether this backend arrived through registration.
-func (b *Backend) Dynamic() bool { return b.dynamic }
+// Provider reports whether this backend is fed by inbound provider links.
+func (b *Backend) Provider() bool { return b.provider }
+
+// SlotCount returns how many unused provider links are parked.
+func (b *Backend) SlotCount() int { return len(b.slots) }
 
 // Addr returns the peer address.
 func (b *Backend) Addr() string { return b.cfg.Addr }
@@ -148,6 +151,11 @@ func (b *Backend) availableLocked() bool {
 	if b.cfg.MaxSessions > 0 && b.sessions >= b.cfg.MaxSessions {
 		return false
 	}
+	if b.provider {
+		// A provider can only serve what it has dialed in; an empty pool is
+		// "no capacity right now", not "unhealthy".
+		return len(b.slots) > 0
+	}
 	return b.local || b.healthy
 }
 
@@ -169,7 +177,9 @@ func (b *Backend) HealthState() (healthy bool, lastProbe time.Time, lastError st
 func (b *Backend) NeedsProbe(interval time.Duration) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.local {
+	// Provider backends are inbound links; liveness is the link itself, not a
+	// handshake the hub performs.
+	if b.local || b.provider {
 		return false
 	}
 	return b.lastProbe.IsZero() || time.Since(b.lastProbe) >= interval
@@ -346,4 +356,104 @@ func (a *affinityScheduler) Pick(backends []*Backend, engineType string) *Backen
 		}
 	}
 	return a.fallback.Pick(backends, engineType)
+}
+
+// --- provider slot pool ------------------------------------------------------
+
+// newProviderBackend builds the synthetic backend that aggregates every link a
+// compute node dialed in with. capacity is the node's total session capacity;
+// slots bounds how many idle links we are willing to park.
+func newProviderBackend(nodeID, engineType string, capacity int) *Backend {
+	if capacity <= 0 {
+		capacity = 16
+	}
+	if capacity > 256 {
+		capacity = 256
+	}
+	b := newBackend(BackendConfig{
+		Addr:        nodeID,
+		EngineType:  engineType,
+		MaxSessions: capacity,
+	})
+	b.provider = true
+	b.nodeID = nodeID
+	b.slots = make(chan *remote.Endpoint, capacity)
+	return b
+}
+
+// AddSlot parks one negotiated provider link. It reports false when the pool
+// is full or the backend is no longer accepting links.
+func (b *Backend) AddSlot(ep *remote.Endpoint) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.slots == nil {
+		return false
+	}
+	select {
+	case b.slots <- ep:
+		return true
+	default:
+		return false
+	}
+}
+
+// takeSlot removes one live link, discarding links that died while idle.
+func (b *Backend) takeSlot() *remote.Endpoint {
+	for {
+		select {
+		case ep := <-b.slots:
+			if ep.Alive() {
+				return ep
+			}
+			_ = ep.Close()
+		default:
+			return nil
+		}
+	}
+}
+
+// pruneDeadSlots drops links that closed while parked. Called when a new link
+// arrives, so a reconnecting node does not accumulate tombstones.
+func (b *Backend) pruneDeadSlots() {
+	n := len(b.slots)
+	if n == 0 {
+		return
+	}
+	alive := make([]*remote.Endpoint, 0, n)
+	for i := 0; i < n; i++ {
+		select {
+		case ep := <-b.slots:
+			if ep.Alive() {
+				alive = append(alive, ep)
+			} else {
+				_ = ep.Close()
+			}
+		default:
+		}
+	}
+	for _, ep := range alive {
+		select {
+		case b.slots <- ep:
+		default:
+			_ = ep.Close()
+		}
+	}
+}
+
+// drainSlots removes every parked link, for shutdown.
+func (b *Backend) drainSlots() []*remote.Endpoint {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.slots == nil {
+		return nil
+	}
+	var out []*remote.Endpoint
+	for {
+		select {
+		case ep := <-b.slots:
+			out = append(out, ep)
+		default:
+			return out
+		}
+	}
 }

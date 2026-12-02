@@ -33,11 +33,12 @@ func (g *Server) Serve(ctx context.Context) error {
 	go func() { _ = srv.Serve(ln) }()
 	go func() {
 		for c := range wsConnIter(wl) {
-			g.serveConn(ctx, c)
+			// One goroutine per connection: a long session must never block
+			// the accept loop (that would serialize the whole gateway).
+			go g.serveConn(ctx, c)
 		}
 	}()
-	go g.registrationLoop(ctx)
-	go g.sweepLoop(ctx)
+	go g.peerLoop(ctx)
 	go g.healthLoop(ctx)
 
 	g.mu.Lock()
@@ -65,13 +66,17 @@ func (g *Server) serveConn(ctx context.Context, c transport.Conn) {
 	g.mu.Lock()
 	g.conns[c] = struct{}{}
 	g.mu.Unlock()
-	defer func() {
-		g.mu.Lock()
-		delete(g.conns, c)
-		g.mu.Unlock()
+
+	// A provider connection is handed to a backend slot pool; the pool (or
+	// Server.Close) owns it from then on. Every other connection is a consumer
+	// session that ends with the function.
+	transferred := g.handleConn(ctx, c)
+	g.mu.Lock()
+	delete(g.conns, c)
+	g.mu.Unlock()
+	if !transferred {
 		_ = c.Close()
-	}()
-	g.handleConn(ctx, c)
+	}
 }
 
 // wsConnIter turns a WSListener into a channel iteration.
@@ -164,7 +169,8 @@ type BackendStatus struct {
 	Sessions   int    `json:"sessions"`
 	Available  bool   `json:"available"`
 	Local      bool   `json:"local,omitempty"`
-	Dynamic    bool   `json:"dynamic,omitempty"`
+	Provider   bool   `json:"provider,omitempty"`
+	Slots      int    `json:"slots,omitempty"`
 	Healthy    bool   `json:"healthy"`
 	LastProbe  string `json:"last_probe,omitempty"`
 	LastError  string `json:"last_error,omitempty"`
@@ -205,7 +211,8 @@ func (g *Server) statusSnapshot() StatusSnapshot {
 			Sessions:   b.Load(),
 			Available:  b.Available(),
 			Local:      b.Local(),
-			Dynamic:    b.Dynamic(),
+			Provider:   b.Provider(),
+			Slots:      b.SlotCount(),
 			Healthy:    healthy,
 			LastError:  lastErr,
 		}

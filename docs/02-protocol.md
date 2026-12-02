@@ -8,7 +8,7 @@
 
 ## 1. 设计原则
 
-1. **严格单向 C/S**：uci_net 客户端只有 Shell，服务端只有 Gateway。不是对等协议。
+1. **角色与传输方向解耦**：谁拨号由网络可达性决定（内网的一方只能拨出去），谁扮演哪个会话角色由 `HELLO.role` 协商决定。`consumer` 发 `UCI_IN`、收 `UCI_OUT`；`provider` 相反。Shell 永远是 consumer，算力 Gateway 拨上游时是 provider。缺省是 consumer，所以不声明 role 的对端行为与旧版完全一致。
 2. **UCI 负载保持原样行文本**：UCI 命令/输出仍是行文本，只是被封进消息。Gateway 解包后能原样喂给任何标准 UCI 引擎——呼应"不实现引擎，只按 UCI 标准接入"。
 3. **编码统一 UTF-8**：不再用 `gbk`。
 4. **分帧明确**：WebSocket 二进制帧天然分帧，一条 WS 消息承载一个 JSON 信封，不需要长度前缀。
@@ -22,7 +22,7 @@
 
 - 一条 WS 二进制消息 = 一个 JSON `Message`，边界由 WS 自己保证。
 - 地址可省略协议前缀，`HOST:PORT` 按 `ws://HOST:PORT` 处理。
-- 公网穿透：配合 ngrok / frp 等把 gateway 端口映射出去（沿用前身做法）。
+- 公网可达性由连接方向解决：Gateway 只需要一个公网端口，Shell 与算力机都主动拨入，不依赖任何隧道工具。
 
 ---
 
@@ -65,17 +65,21 @@ WebSocket binary message
 
 | type | 方向 | 说明 |
 |------|------|------|
-| `HELLO` | C→S | 客户端自我介绍：协议版本、期望引擎类型、能力 |
-| `WELCOME` | S→C | 服务端接受：分配 `session_id`、服务端能力 |
-| `AUTH` | C→S | 鉴权（token 等）；多租户时由 Gateway 校验 |
-| `AUTH_OK` / `AUTH_FAIL` | S→C | 鉴权结果 |
+| `HELLO` | 拨号方 → 接受方 | 自我介绍：协议版本、`client`、`role`（`consumer` / `provider`）、期望引擎类型、`node_id`、总容量 |
+| `WELCOME` | 接受方 → 拨号方 | 接受：分配 `session_id`、回显 `role`、服务端能力、期望的槽位数 `slots` |
+| `AUTH` | 拨号方 → 接受方 | 鉴权（token 等） |
+| `AUTH_OK` / `AUTH_FAIL` | 接受方 → 拨号方 | 鉴权结果 |
+
+> `role` 只在握手时协商一次。握手之后线上字节与方向无关：`UCI_IN` 永远表示"一行命令给引擎"，`UCI_OUT` 永远是引擎输出。每条连接只是把这两个方向映射到自己的读/写。
+>
+> `provider` 必须带 `node_id`：算力机可能同时开 N 条连接，上游按 `node_id` 把它们聚合成**一个**容量为 N 的后端，而不是 N 个后端。`node_id` 必须跨重连稳定。
 
 ### 5.2 数据类（承载 UCI）
 
 | type | 方向 | 说明 |
 |------|------|------|
-| `UCI_IN` | C→S | 界面 → 引擎的一行 UCI 命令 |
-| `UCI_OUT` | S→C | 引擎 → 界面的一行输出（`info` 多行逐条，按行切分） |
+| `UCI_IN` | consumer → provider | 界面 → 引擎的一行 UCI 命令 |
+| `UCI_OUT` | provider → consumer | 引擎 → 界面的一行输出（`info` 多行逐条，按行切分） |
 
 > 握手、`option` 列表、`setoption`、`bestmove`、`info` 全部**逐跳透传**，每个接缝按行缓冲。本地应答仅作掉线降级兜底。
 
@@ -91,7 +95,7 @@ WebSocket binary message
 
 | type | 方向 | 说明 |
 |------|------|------|
-| `RESUME` | C→S | 带 `session_id` + 最后已确认 `seq` 请求恢复既有会话 |
+| `RESUME` | C→S | 带 `session_id` + 最后已确认 `seq` 请求恢复既有会话。只存在于 consumer ↔ Gateway 这一跳；反向 provider 链路是一次性槽位，不做补发 |
 | `RESUME_OK` | S→C | 后端仍在保留窗口内，重新挂接；随后补发缓冲输出 |
 | `RESUME_MISS` | S→C | 后端已回收，需客户端重放状态快照（`setoption + position`） |
 | `REPLAY` | C→S | 重放状态快照以在新后端上恢复局面 |

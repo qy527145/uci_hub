@@ -14,7 +14,8 @@
 #   GATEWAY_URL    download URL for a uci_gateway release (optional)
 #   LISTEN         listen address (default: 0.0.0.0:11717)
 #   TOKEN          shared bearer token (optional)
-#   UPSTREAM_URL   upstream gateway to register with (optional)
+#   UPSTREAM_URL   upstream gateway to dial as compute (optional)
+#   UPSTREAM_MODE  provider (default) or off
 #   UPSTREAM_TOKEN token presented to the upstream (optional)
 #   THREADS        engine Threads option (default: 8)
 #   HASH           engine Hash option (default: 1024)
@@ -34,6 +35,7 @@ LISTEN="${LISTEN:-0.0.0.0:11717}"
 TOKEN="${TOKEN:-}"
 UPSTREAM_URL="${UPSTREAM_URL:-}"
 UPSTREAM_TOKEN="${UPSTREAM_TOKEN:-}"
+UPSTREAM_MODE="${UPSTREAM_MODE:-provider}"
 THREADS="${THREADS:-8}"
 HASH="${HASH:-1024}"
 MAX_SESSIONS="${MAX_SESSIONS:-4}"
@@ -112,6 +114,7 @@ say "writing $CONF_DIR/gateway.toml"
         printf '\n[upstream]\n'
         printf 'url = "%s"\n' "$UPSTREAM_URL"
         printf 'token = "%s"\n' "$UPSTREAM_TOKEN"
+        printf 'mode = "%s"\n' "$UPSTREAM_MODE"
     fi
 } > "$CONF_DIR/gateway.toml"
 chmod 0600 "$CONF_DIR/gateway.toml"
@@ -178,7 +181,9 @@ addr="$(printf '%s' "$LISTEN" | sed 's/^0\.0\.0\.0://; s/^\[::\]://')"
 host="$(hostname 2>/dev/null || printf 'THIS_HOST')"
 say "gateway is up at ws://%s:%s/ucinet" "$host" "$addr"
 if [ -z "$UPSTREAM_URL" ]; then
-    say "to let another gateway use this compute, add to its gateway.toml:"
-    printf '\n[[backends]]\naddr = "%s:%s"\nengine_type = "%s"\nmax_sessions = %s\n' "$host" "$addr" "$ENGINE_NAME" "$MAX_SESSIONS"
+    say "to let another gateway use this compute, dial it instead:"
+    printf '  UPSTREAM_URL=ws://UPSTREAM_HOST:11717 sh scripts/install-gateway.sh\n'
+    say "or add to this gateway.toml and restart:"
+    printf '\n[upstream]\nurl = "ws://UPSTREAM_HOST:11717"\nmode = "provider"\n' 
     [ -n "$TOKEN" ] && printf 'token = "%s"\n' "$TOKEN"
 fi

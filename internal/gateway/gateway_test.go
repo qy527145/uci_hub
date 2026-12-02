@@ -400,7 +400,7 @@ func TestGatewayProbesBackends(t *testing.T) {
 	}
 }
 
-func TestGatewayRegistrationServesCompute(t *testing.T) {
+func TestGatewayProviderServesCompute(t *testing.T) {
 	pidFile := filepath.Join(t.TempDir(), "pids")
 
 	cfgA := gateway.DefaultConfig()
@@ -419,16 +419,21 @@ func TestGatewayRegistrationServesCompute(t *testing.T) {
 		Env:          []string{"FAKE_ENGINE_PIDFILE=" + pidFile},
 		ReadyTimeout: 5 * time.Second,
 	}
-	cfgB.Upstream = gateway.UpstreamConfig{URL: "ws://" + gwA, Interval: 200 * time.Millisecond}
-	_, gwB, stopB := startGatewayServer(t, cfgB)
+	cfgB.Upstream = gateway.UpstreamConfig{URL: "ws://" + gwA, Mode: "provider", Interval: 200 * time.Millisecond}
+	_, _, stopB := startGatewayServer(t, cfgB)
 	defer stopB()
 
 	base := "http://" + gwA
 	if !testutil.WaitFor(t, 10*time.Second, func() bool {
-		b, ok := findBackend(backendList(t, base), gwB)
-		return ok && b.Dynamic
+		list := backendList(t, base)
+		for _, b := range list {
+			if b.Provider && b.Slots > 0 {
+				return true
+			}
+		}
+		return false
 	}) {
-		t.Fatalf("registered compute did not appear: %+v", backendList(t, base))
+		t.Fatalf("provider compute did not appear: %+v", backendList(t, base))
 	}
 
 	// A session routed through the upstream must reach the registrant's engine.
@@ -445,5 +450,124 @@ func TestGatewayRegistrationServesCompute(t *testing.T) {
 	}
 	if n := testutil.CountLines(pidFile); n != 1 {
 		t.Fatalf("registered engine count = %d, want 1", n)
+	}
+}
+
+// startProviderCompute starts a compute Gateway that dials hub as a provider
+// and returns a stop function.
+func startProviderCompute(t *testing.T, hub, listen string, maxSessions int, pidFile string) func() {
+	t.Helper()
+	cfg := gateway.DefaultConfig()
+	cfg.Listen = listen
+	cfg.Engine = gateway.EngineConfig{
+		Path:         testutil.FakeEngine(t),
+		Type:         "fakefish",
+		MaxSessions:  maxSessions,
+		Env:          []string{"FAKE_ENGINE_PIDFILE=" + pidFile},
+		ReadyTimeout: 5 * time.Second,
+	}
+	cfg.Upstream = gateway.UpstreamConfig{
+		URL:      "ws://" + hub,
+		Mode:     "provider",
+		Interval: 100 * time.Millisecond,
+	}
+	_, _, stop := startGatewayServer(t, cfg)
+	return stop
+}
+
+func waitProviderSlots(t *testing.T, hub string, want int) {
+	t.Helper()
+	if !testutil.WaitFor(t, 10*time.Second, func() bool {
+		for _, b := range backendList(t, "http://"+hub) {
+			if b.Provider && b.Slots >= want {
+				return true
+			}
+		}
+		return false
+	}) {
+		t.Fatalf("provider slots did not reach %d: %+v", want, backendList(t, "http://"+hub))
+	}
+}
+
+// A provider link is one session slot. With allocation=queue the second
+// session waits for the compute node to dial a fresh link rather than failing.
+func TestGatewayProviderSlotsQueue(t *testing.T) {
+	cfgA := gateway.DefaultConfig()
+	cfgA.Listen = "127.0.0.1:0"
+	cfgA.Policy.Allocation = "queue"
+	cfgA.Policy.QueueTimeout = 15
+	_, gwA, stopA := startGatewayServer(t, cfgA)
+	defer stopA()
+
+	pidFile := filepath.Join(t.TempDir(), "pids")
+	stopB := startProviderCompute(t, gwA, "127.0.0.1:0", 1, pidFile)
+	defer stopB()
+	waitProviderSlots(t, gwA, 1)
+
+	a := dial(t, gwA)
+	a.Send("position startpos moves e2e4")
+	a.Send("go depth 1")
+	if _, ok := testutil.WaitLine(a.Lines(), 5*time.Second, uci.IsBestMove); !ok {
+		t.Fatal("first session did not reach the provider")
+	}
+
+	// The only slot is consumed; a second session queues until the provider
+	// replaces the link after the first one ends.
+	b := dial(t, gwA)
+	b.Send("go depth 1")
+	time.Sleep(400 * time.Millisecond)
+	_ = a.Close()
+
+	if _, ok := testutil.WaitLine(b.Lines(), 15*time.Second, uci.IsBestMove); !ok {
+		t.Fatal("queued session did not run once a slot came back")
+	}
+	if n := testutil.CountLines(pidFile); n < 2 {
+		t.Fatalf("provider served %d engines, want at least 2 (one per slot)", n)
+	}
+}
+
+// When the provider disappears mid-session the hub reports the loss and, once
+// the same node reconnects, the next command replays the snapshot on a fresh
+// link.
+func TestGatewayProviderLinkLossRecovers(t *testing.T) {
+	hubListen := testutil.FreeAddr(t)
+	cfgA := gateway.DefaultConfig()
+	cfgA.Listen = hubListen
+	_, gwA, stopA := startGatewayServer(t, cfgA)
+	defer stopA()
+
+	computeListen := testutil.FreeAddr(t)
+	pidFile := filepath.Join(t.TempDir(), "pids")
+	stopB := startProviderCompute(t, gwA, computeListen, 1, pidFile)
+	waitProviderSlots(t, gwA, 1)
+
+	c := dial(t, gwA)
+	c.Send("position startpos moves d2d4")
+	c.Send("go depth 1")
+	if _, ok := testutil.WaitLine(c.Lines(), 5*time.Second, uci.IsBestMove); !ok {
+		t.Fatal("session did not reach the provider")
+	}
+
+	stopB()
+	if _, ok := testutil.WaitLine(c.Lines(), 8*time.Second, func(s string) bool {
+		return strings.Contains(s, "backend unavailable")
+	}); !ok {
+		t.Fatal("hub did not report the provider loss")
+	}
+
+	// The same node comes back on the same address and node id.
+	stopB2 := startProviderCompute(t, gwA, computeListen, 1, pidFile)
+	defer stopB2()
+	waitProviderSlots(t, gwA, 1)
+
+	c.Send("go depth 1")
+	line, ok := testutil.WaitLine(c.Lines(), 8*time.Second, func(s string) bool {
+		return strings.Contains(s, "info string state position startpos moves d2d4")
+	})
+	if !ok {
+		t.Fatalf("snapshot was not replayed on the new link, got %q", line)
+	}
+	if _, ok := testutil.WaitLine(c.Lines(), 5*time.Second, uci.IsBestMove); !ok {
+		t.Fatal("recovered session did not search")
 	}
 }

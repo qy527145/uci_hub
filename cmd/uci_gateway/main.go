@@ -39,10 +39,11 @@ func usage() {
 usage:
   uci_gateway [--config PATH] [--host HOST] [--port PORT] [--listen ADDR]
               [--state PATH] [--engine-path PATH] [--engine-type NAME]
-              [--upstream URL]
+              [--upstream URL] [--upstream-mode MODE] [--node-id ID]
   uci_gateway init [--config PATH] [--host HOST] [--port PORT]
                    [--engine-path PATH] [--engine-type NAME] [--engine-max N]
-                   [--token TOKEN] [--upstream URL]
+                   [--token TOKEN] [--upstream URL] [--upstream-mode MODE]
+                   [--node-id ID]
   uci_gateway version
 
 Without flags, the gateway reads the config written by 'uci_gateway init'
@@ -51,6 +52,9 @@ Without flags, the gateway reads the config written by 'uci_gateway init'
 
 Setting engine.path makes this process a compute server too. Leave it empty
 to run as a pure router.
+
+[upstream] makes this gateway dial its hub and declare itself as compute
+(mode = "provider"). The hub never dials it, so it works from behind NAT.
 `)
 }
 
@@ -63,7 +67,9 @@ func run(args []string, log *slog.Logger) {
 	state := fs.String("state", "", "admin state file (default: derived from the config path)")
 	enginePath := fs.String("engine-path", "", "local UCI engine binary (enables compute)")
 	engineType := fs.String("engine-type", "", "engine type label for affinity")
-	upstream := fs.String("upstream", "", "upstream gateway URL to register with")
+	upstream := fs.String("upstream", "", "upstream gateway URL to dial as compute")
+	upstreamMode := fs.String("upstream-mode", "", "provider (default) or off")
+	nodeID := fs.String("node-id", "", "stable id announced to the upstream")
 	version := fs.Bool("version", false, "print version")
 	_ = fs.Parse(args)
 	if *version {
@@ -90,6 +96,12 @@ func run(args []string, log *slog.Logger) {
 	}
 	if *upstream != "" {
 		cfg.Upstream.URL = *upstream
+	}
+	if *upstreamMode != "" {
+		cfg.Upstream.Mode = *upstreamMode
+	}
+	if *nodeID != "" {
+		cfg.Upstream.NodeID = *nodeID
 	}
 	statePath := *state
 	if statePath == "" {
@@ -121,8 +133,10 @@ func runInit(args []string) {
 	enginePath := fs.String("engine-path", "", "local UCI engine binary")
 	engineType := fs.String("engine-type", "", "engine type label")
 	engineMax := fs.Int("engine-max", 0, "max concurrent local engines (0 = unlimited)")
-	upstream := fs.String("upstream", "", "upstream gateway to register with")
+	upstream := fs.String("upstream", "", "upstream gateway to dial as compute")
 	upstreamToken := fs.String("upstream-token", "", "token presented to the upstream")
+	upstreamMode := fs.String("upstream-mode", "", "provider (default) or off")
+	nodeID := fs.String("node-id", "", "stable id announced to the upstream")
 	_ = fs.Parse(args)
 
 	path := *configPath
@@ -165,12 +179,21 @@ func runInit(args []string) {
 	if *upstreamToken != "" {
 		cfg.Upstream.Token = *upstreamToken
 	}
+	if *upstreamMode != "" {
+		cfg.Upstream.Mode = *upstreamMode
+	}
+	if *nodeID != "" {
+		cfg.Upstream.NodeID = *nodeID
+	}
+	if cfg.Upstream.URL != "" && cfg.Upstream.Mode == "" {
+		cfg.Upstream.Mode = "provider"
+	}
 	if cfg.Engine.Enabled() && cfg.Engine.MaxSessions == 0 {
 		// A home gateway left unlimited is a fork bomb waiting for a client.
 		cfg.Engine.MaxSessions = 4
 	}
 	if cfg.Upstream.Interval <= 0 {
-		cfg.Upstream.Interval = 15 * time.Second
+		cfg.Upstream.Interval = time.Second
 	}
 	if err := cfg.Validate(); err != nil {
 		fmt.Fprintln(os.Stderr, "uci_gateway init:", err)
@@ -189,7 +212,7 @@ func runInit(args []string) {
 		fmt.Println("  engine = (none — routing only)")
 	}
 	if cfg.Upstream.URL != "" {
-		fmt.Printf("  upstream = %s\n", cfg.Upstream.URL)
+		fmt.Printf("  upstream = %s (%s)\n", cfg.Upstream.URL, cfg.Upstream.Mode)
 	}
 	fmt.Printf("  state = %s\n", config.DefaultStatePath(path))
 	if cfg.Token != "" {

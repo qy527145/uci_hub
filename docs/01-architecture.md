@@ -60,7 +60,7 @@ Gateway 与算力服务器在结构上是**同一个东西**：一个 uci_net �
 
 - **`[engine] engine_path` 有值** = 这个 Gateway 自己 spawn 引擎，每会话一个进程。它就是原来的算力服务器。
 - **`[engine]` 留空** = 纯调度器：控制台 + 会话管理，把会话路由到 `[[backends]]`。
-- **`[upstream] url` 有值** = 可选地把自己注册成上游 Gateway 的算力。注册是后台租约，失败不影响本地服务。
+- **`[upstream] url` 有值** = 主动拨向上游 Gateway 并声明自己是 `provider` 算力。连接即注册，失败不影响本地服务。
 - **两者都没有** = 可被上游调度、但暂时没有算力可转发的中间层。
 
 > 一个二进制 + 一份 Shell，配置决定它站在拓扑的哪一层。
@@ -83,12 +83,12 @@ Gateway 与算力服务器在结构上是**同一个东西**：一个 uci_net �
 
 - 界面通过 Shell_u 接入 Gateway。
 - Gateway 可以自己 spawn 引擎（`[engine]`），也可以把会话路由到下游 Gateway（`[[backends]]`），或两者并存。
-- 下游 Gateway 通过 `[upstream]` 主动注册到上游，上游按租约把它加进后端表。
+- 下游 Gateway 通过 `[upstream]` 主动拨入上游并声明 `provider`；上游把同一 `node_id` 的多条连接聚合成一个后端。**中心从不拨号**，所以算力机可以在 NAT 后面。
 - **所有计费、会话管理等逻辑统一放在 Gateway 侧**。
 
 ### 级联的回归（免费）
 
-上游 Gateway 调度一个下游 Gateway，用的还是同一套 uci_net 客户端机制，**完全不关心**下游背后是本地引擎还是又一层 Gateway。级联是配置的自然结果，不需要专门代码。跳数上限（`policy.max_hops`，默认 1）防止注册形成的环路把会话无限转发。
+上游 Gateway 调度一个下游 Gateway，用的还是同一套 uci_net 客户端机制，**完全不关心**下游背后是本地引擎还是又一层 Gateway。级联是配置的自然结果，不需要专门代码。跳数上限（`policy.max_hops`，默认 1）防止自动接入形成的环路把会话无限转发。
 
 ---
 
@@ -99,7 +99,7 @@ Gateway 与算力服务器在结构上是**同一个东西**：一个 uci_net �
 | 程序 | 向上 | 向下（后端） | 职责 |
 |------|------|-------------|------|
 | `uci_shell` | uci（stdio，面向界面或上游 Gateway 的引擎位） | uci_net 客户端（WS） | stdio ↔ 网络转换；断线重连；握手透传 |
-| `uci_gateway` | HTTP 控制台 + 管理 API + uci_net 服务端 | 本地引擎进程 / 下游 Gateway | 鉴权 / 计费 / 调度 / 会话恢复 / 可选算力 |
+| `uci_gateway` | HTTP 控制台 + 管理 API + uci_net 服务端 | 本地引擎进程 / 下游 Gateway / 拨入的 provider 连接 | 鉴权 / 计费 / 调度 / 会话恢复 / 可选算力 |
 
 `uci_gateway` 的四种配置形态：
 
@@ -107,10 +107,10 @@ Gateway 与算力服务器在结构上是**同一个东西**：一个 uci_net �
 |------|------|
 | `[engine]` 有 `path` | 算力服务器：每会话一个引擎进程 |
 | `[engine]` 为空 | 纯调度器：只路由 `[[backends]]` |
-| `[upstream]` 有 `url` | 额外把自己注册成上游的算力（租约 + 心跳） |
+| `[upstream]` 有 `url` | 拨向上游，作为它的 provider 算力（连接即注册） |
 | 都没有 | 中间层：可被上游调度，但没有算力可转发 |
 
-外加：**一键部署脚本** `scripts/install-gateway.sh`（装二进制、拉引擎、写配置、装服务、可选注册上游）。
+外加：**一键部署脚本** `scripts/install-gateway.sh`（装二进制、拉引擎、写配置、装服务、可选拨入上游）。
 
 ---
 
@@ -148,12 +148,15 @@ Shell 在握手期**默认透传**，不本地应答：`uci` → `uciok` 之间�
 
 Gateway 在其 uci_net 服务端一侧，天然能看到每条会话的 `go`/`bestmove`、思考时长、算力占用时间。**计费所需的一切都在 Gateway 手里，不依赖算力服务器上报。**
 
-### 5.5 注册与探活（两件事，缺一不可）
+### 5.5 拨入式算力（连接即注册，连接即健康）
 
-- **注册**回答"这台机器愿意被调度"。算力 Gateway 通过 `[upstream]` 后台 POST `/api/register` 续租，上报地址、引擎类型、容量和回连 token；上游按 TTL 加入动态后端，过期自动淘汰。
-- **探活**回答"这台机器现在真的能用"。上游周期性对每个远端后端做一次 WS 握手（HELLO / WELCOME / CLOSE），不 spawn 引擎、不占会话槽。连续 3 次失败才标记不可用，一次成功立即恢复。
-- 没有探活，注册只是一句声明；没有注册，探活需要人工先填地址。两者叠加，动态扩容和故障摘除才是闭环。
-- **跳数上限**（`max_hops`）与探活无关，但和注册同源：注册是自动的，环路也会是自动的，所以 `HELLO.hops` 必须由协议强制。
+真实拓扑里只有控制台所在的 Gateway 是所有人都能访问的；Shell 和算力机都在内网。因此**中心从不拨号**，算力侧的 Gateway 主动拨入并声明 `HELLO.role = "provider"`：
+
+- **连接即注册**：算力机按 `[engine] max_sessions` 拨入同样数量的长连接，每条连接就是一个空闲槽位。`HELLO` 里带 `node_id`、引擎类型和总容量，上游据此把这些连接聚合成一个后端。没有地址要上报，没有 TTL，没有租约。
+- **连接即健康**：连接还在就是活的，断开即容量减少。算力机按指数退避自动重连；中心重启后它们会自己回来。因此 provider 后端不参与探活（`health_interval` 只对静态 `[[backends]]` 有意义）。
+- **调度语义不变**：槽位为空时该后端 `Available() == false`，`allocation = queue` 会让会话等待而不是报错。取到槽位后，会话看到的仍是一个普通的 `clientConn`，快照重放、计费、故障切换全部复用现有路径。
+- **一次性槽位**：槽位用掉就作废，算力机补一条。反向链路不做 `RESUME`；断开后由上游用 `setoption + position` 快照在另一条槽位上重放。
+- **跳数上限**（`max_hops`）只约束 consumer 连接：provider 连接不转发别人的会话，不参与环路风险。
 
 ---
 
@@ -169,6 +172,7 @@ Gateway 在其 uci_net 服务端一侧，天然能看到每条会话的 `go`/`be
 | 算力分配 | 独占 / 排队 / 配额 / 降配（减线程、限时） | 会话→后端绑定、排队队列、`setoption` 改写 |
 | 调度选机 | 轮询 / 最少负载 / 引擎类型亲和 / 权重 | 后端健康表、负载采集、选择器接口 |
 | 鉴权计费 | token 规则 / 计费口径（时长/次数）/ 配额 | 会话级埋点、用量累计 |
+| 算力接入方向 | `[upstream] mode = provider` 或静态 `[[backends]]` | provider 连接池、`node_id` 聚合、槽位取出 |
 | 会话恢复 | 保留窗口时长 / 是否跨机重放 | 状态快照、重连挂接、重放 |
 
 代码里每个策略点是一个 Go `interface` + 若干内置实现，配置里用字符串选实现。
@@ -189,7 +193,7 @@ internal/session/        # 状态机 + 状态快照（position/setoption）
 internal/uci/            # UCI 行解析：识别 uciok/readyok/bestmove
 internal/shell/          # 对界面的 UCI 端 + 重连 + 本地重放
 internal/engine/         # 引擎进程：启动 / stdio 行管道 / 退出
-internal/gateway/        # 会话 + 调度 + 本地引擎 + 注册 + 控制台
+internal/gateway/        # 会话 + 调度 + 本地引擎 + provider 链路 + 控制台
 scripts/                 # 一键部署脚本
 ```
 

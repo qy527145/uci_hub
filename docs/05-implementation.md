@@ -6,17 +6,18 @@
 
 | 文档模块 | 实现 |
 |---------|------|
-| `internal/protocol` | JSON 信封消息、消息类型、`State` 快照、会话 ID、`HELLO.hops` |
+| `internal/protocol` | JSON 信封消息、消息类型、`State` 快照、会话 ID、`HELLO.role` / `node_id` / `hops` |
 | `internal/transport` | `Transport` / `Conn` / `Listener` 接口 + WebSocket 实现 |
 | `internal/uci` | UCI 行分类、`setoption` 解析、`bestmove`/`info` 识别 |
 | `internal/session` | 状态跟踪器：选项集合、`ucinewgame`、最后一条 `position` |
 | `internal/engine` | UCI 引擎子进程：stdin/stdout 行管道、超长行、退出与 kill |
 | `internal/shell` | stdio ↔ uci_net、握手透传、断线重连、本地降级、快照重放 |
 | `internal/gateway/engine.go` | 本地引擎：`isready` 探活、每会话一个进程、崩溃后由故障切换重建 |
-| `internal/gateway/register.go` | 上游注册、租约心跳、过期淘汰、跳数上限 |
-| `internal/gateway` | 会话注册表、保留窗口、补发、故障切换、调度、池化、计费、本地引擎、注册 |
+| `internal/gateway/peer.go` | 拨入式算力：provider 链路维持、node_id 聚合、槽位池、跳数上限 |
+| `internal/remote/adopt.go` | 反向链路适配：把已握手的 provider 连接包装成 consumer 语义 |
+| `internal/gateway` | 会话注册表、保留窗口、补发、故障切换、调度、池化、计费、本地引擎、拨入算力 |
 | `internal/remote` | uci_net 客户端（Shell 与 Gateway 级联共用） |
-| `scripts/install-gateway.sh` | 算力侧一键部署：装二进制、拉引擎/NNUE、写配置、装服务、可选注册上游 |
+| `scripts/install-gateway.sh` | 算力侧一键部署：装二进制、拉引擎/NNUE、写配置、装服务、可选拨入上游 |
 
 ## 2. 协议落地细节
 
@@ -38,7 +39,7 @@ Shell 侧：重连后先 `RESUME(last_seq)`；未命中则 `REPLAY` 本地快照
 
 两种形态都实现了：
 
-- **直接拨号（默认）**：Gateway 把下游 Gateway 当作 uci_net 对端，用与 Shell 相同的客户端逻辑（`internal/remote`）建立会话。上游不知道下游背后是真引擎还是另一层 Gateway。`HELLO.hops` 每跳 +1，超过 `policy.max_hops` 直接拒绝，避免注册环路。
+- **直接拨号（默认）**：Gateway 把下游 Gateway 当作 uci_net 对端，用与 Shell 相同的客户端逻辑（`internal/remote`）建立会话。上游不知道下游背后是真引擎还是另一层 Gateway。`HELLO.hops` 每跳 +1，超过 `policy.max_hops` 直接拒绝，避免拨入环路。
 - **真实 Shell_g 进程**：配置 `[policy] shell_path = "/usr/local/bin/uci_shell"` 后，Gateway 为每个会话启动 `uci_shell --addr <backend>`，把它的 stdio 当普通 UCI 引擎管理。这是架构文档里"级联 = 把一个 Shell 插进 Gateway 的引擎位"的字面形态。
 
 ## 5. 策略点（机制 vs 策略）
@@ -62,7 +63,7 @@ Shell 侧：重连后先 `RESUME(last_seq)`；未命中则 `REPLAY` 本地快照
 | 4 Shell 可用 | ✅ | `TestShellEndToEnd`（真实 stdio 管道） |
 | 5 会话恢复 | ✅ | Gateway 保留/补发、过期重放、Shell 网关重启后重放 |
 | 6 级联 + 池化 + 路由 | ✅ | `TestGatewayCascade`、`TestGatewayFailovers*`、调度器单测、`TestGatewayPoolPrewarmsBackends` |
-| 6.5 注册 + 探活 | ✅ | `TestGatewayRegistrationServesCompute`、`TestGatewayProbesBackends`、`TestGatewayRejectsHopLimit` |
+| 6.5 拨入算力 + 探活 | ✅ | `TestGatewayProviderServesCompute`、`TestGatewayProviderSlotsQueue`、`TestGatewayProviderLinkLossRecovers`、`TestGatewayProbesBackends`、`TestGatewayRejectsHopLimit` |
 | 7 多租户切面 | ◐ | token + 用量计量已具备；配额/隔离按 `max_sessions` 与排队策略表达，未做独立租户账本 |
 
 ## 8. Web 界面与 WebSocket 传输
@@ -77,13 +78,12 @@ Gateway 默认只有一个端口（`0.0.0.0:11717`，可用 `--host/--port/--lis
 | `/api/status` | JSON 状态接口：在线会话、后端列表、运行时长 |
 | `/api/backends` | 后端增删查（GET/POST/DELETE），持久化到状态文件 |
 | `/api/engine` | 本地引擎配置读取/热更新（GET/PUT）；未设置 token 时拒绝写入 |
-| `/api/register` | 接收上游注册（POST），按租约加入动态后端 |
-| `/api/server-guide` | 服务端接入引导：上游地址、init 命令、TOML 片段、curl 示例 |
+| `/ucinet` | WebSocket uci_net 接入；`HELLO.role = provider` 的连接进入槽位池 |
+| `/api/server-guide` | 服务端接入引导：拨入地址、init 命令、TOML 片段 |
 | `/api/backends/probe` | 对指定后端立即执行一次探活（POST） |
 | `/api/policy` | 服务策略读取与热更新（GET/PUT） |
 | `/api/guide` | 客户端接入信息（WS 地址、命令、下载项） |
 | `/api/billing` `/api/tenants` | 计费 / 多租户预留接口（空实现，形态已固定） |
-| `/ucinet` | WebSocket uci_net 接入 |
 
 端口上只有一个 HTTP server：控制台、管理 API 和 WS 升级共享它，不再有首字节嗅探。Shell 一律使用 `internal/transport.WS{}`；裸 `HOST:PORT` 自动补成 `ws://`。
 
@@ -92,7 +92,7 @@ Gateway 默认只有一个端口（`0.0.0.0:11717`，可用 `--host/--port/--lis
 新增两个独立二进制，构建只产出 shell + gateway：
 
 - `cmd/uci_shell` — 棋类 GUI 旁的客户端，不携带 gateway 代码。
-- `cmd/uci_gateway` — 管理后台 + 单端口接入服务 + 可选本地引擎/上游注册，默认 `--host 0.0.0.0 --port 11717`，支持 `uci_gateway init`。
+- `cmd/uci_gateway` — 管理后台 + 单端口接入服务 + 可选本地引擎/拨入上游，默认 `--host 0.0.0.0 --port 11717`，支持 `uci_gateway init`。
 
 ```sh
 bun run build          # 自动识别本机平台，输出 bin/uci_shell 与 bin/uci_gateway
@@ -117,12 +117,13 @@ uci_shell            # 自动读取上面的配置
 （macOS `~/Library/Application Support`，Linux `~/.config`，Windows `%AppData%`）。
 `init` 以 0600 写入，重复执行时只覆盖传入的字段；命令行 `--addr` / `--token` 仍然优先，旧用法完全保留。
 
-### 注册与探活
+### 拨入式算力与探活
 
-- 算力 Gateway 的 `[upstream]` 每 `interval` POST `/api/register`，上报 `addr`、`engine_type`、`capacity`、`ttl_seconds` 和回连 token。
-- 上游把注册项标记为 dynamic：不写状态文件，租约到期即淘汰。
-- 探活是 WS 握手（HELLO / WELCOME / CLOSE），`Client: "probe"`。被探方不会 spawn 引擎、不占会话槽、不写计费；连续 3 次失败才标记 unhealthy，成功一次立即恢复。
-- `advertise_addr` 未配置时取实际绑定地址，端口为 0 的测试监听也能上报可用地址。
+- 算力 Gateway 的 `[upstream]` 主动拨中心，`HELLO.role = "provider"` 并带 `node_id`、引擎类型和 `capacity`。中心把同一 `node_id` 的连接聚合成一个后端，每条连接就是一个空闲槽位。
+- 没有 `/api/register`、没有 TTL、没有过期清理：连接断开即容量消失，算力机按退避重连。这也意味着 provider 后端不写状态文件。
+- 槽位取出后包装成 `remote.Endpoint`（`Send` 写 `UCI_IN`、`Lines` 读 `UCI_OUT`），对会话层就是普通的 `clientConn`，快照重放/计费/故障切换全部复用。
+- 探活只剩静态 `[[backends]]`：WS 握手（HELLO / WELCOME / CLOSE），`Client: "probe"`，不 spawn 引擎、不占会话槽。连续 3 次失败才标记 unhealthy。
+- 中心接受连接是多协程的：一条长会话不会阻塞后续连接（此前 accept 循环是串行的）。
 
 ### 路由表更新
 
