@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -18,11 +19,12 @@ import (
 
 // Config describes a Gateway.
 type Config struct {
-	Listen   string
-	Token    string
-	Backends []BackendConfig
-	Policy   PolicyConfig
-	Billing  BillingConfig
+	Listen    string
+	WebListen string // when non-empty, start an HTTP server (web UI + WS uci_net)
+	Token     string
+	Backends  []BackendConfig
+	Policy    PolicyConfig
+	Billing   BillingConfig
 }
 
 // DefaultConfig returns a Gateway config with documented defaults.
@@ -86,15 +88,18 @@ func (c *Config) Validate() error {
 
 // Server is a running Gateway.
 type Server struct {
-	cfg      Config
-	trans    transport.Transport
-	log      *slog.Logger
-	sched    Scheduler
-	backends []*Backend
-	billing  *biller
+	cfg       Config
+	trans     transport.Transport
+	log       *slog.Logger
+	sched     Scheduler
+	backends  []*Backend
+	billing   *biller
+	startedAt time.Time
 
 	mu      sync.Mutex
 	ln      transport.Listener
+	wsLn    *transport.WSListener
+	httpSrv *http.Server
 	session map[string]*Session
 	conns   map[transport.Conn]struct{}
 	closed  bool
@@ -118,14 +123,15 @@ func New(cfg Config, trans transport.Transport, log *slog.Logger) (*Server, erro
 		return nil, err
 	}
 	g := &Server{
-		cfg:     cfg,
-		trans:   trans,
-		log:     log,
-		sched:   sched,
-		billing: newBiller(cfg.Billing, log),
-		session: map[string]*Session{},
-		conns:   map[transport.Conn]struct{}{},
-		closeCh: make(chan struct{}),
+		cfg:       cfg,
+		trans:     trans,
+		log:       log,
+		sched:     sched,
+		billing:   newBiller(cfg.Billing, log),
+		startedAt: time.Now(),
+		session:   map[string]*Session{},
+		conns:     map[transport.Conn]struct{}{},
+		closeCh:   make(chan struct{}),
 	}
 	for _, bc := range cfg.Backends {
 		g.backends = append(g.backends, &Backend{cfg: bc})

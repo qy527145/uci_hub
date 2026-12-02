@@ -65,7 +65,40 @@ Shell 侧：重连后先 `RESUME(last_seq)`；未命中则 `REPLAY` 本地快照
 | 6 级联 + 池化 + 路由 | ✅ | `TestGatewayCascade`、`TestGatewayFailovers*`、调度器单测、`TestGatewayPoolPrewarmsBackends` |
 | 7 多租户切面 | ◐ | token + 用量计量已具备；配额/隔离按 `max_sessions` 与排队策略表达，未做独立租户账本 |
 
-## 7. 已知取舍
+## 8. Web 界面与 WebSocket 传输
+
+### 单服务单端口
+
+Gateway 支持 `web_listen` 配置项（或 `--web-listen` 命令行参数），在指定端口同时提供：
+
+| 路径 | 功能 |
+|------|------|
+| `/` | React 管理界面（单文件，`//go:embed` 嵌入二进制） |
+| `/api/status` | JSON 状态接口：在线会话、后端列表、运行时长 |
+| `/ucinet` | WebSocket uci_net 接入（与 TCP 1717 语义完全一致） |
+
+连接嗅探方式：Accept 后 Peek 第一个字节，`0x00` 走 TCP uci_net 直通，ASCII 字母走 HTTP（`net.Listener` 链路复用，不依赖 SNI 或 ALPN）。
+
+WS 传输与 TCP 传输使用相同的 JSON 信封，区别在于帧边界由 WebSocket 帧承载，省去 uint32 长度前缀。
+
+Shell 自动识别地址前缀：`ws://` / `wss://` 使用 `internal/transport.WS{}`，其余使用 `TCP{}`。
+
+### 独立 Shell 二进制
+
+新增 `cmd/uci_shell`：独立的 Shell 二进制，与 `uci_hub shell` 子命令功能完全相同，可单独部署到棋类 GUI 旁，不携带 node / gateway 代码。
+
+```sh
+go build -o bin/uci_shell ./cmd/uci_shell
+./bin/uci_shell --addr 127.0.0.1:1717
+./bin/uci_shell --addr ws://gateway.example.com:8080
+```
+
+### 路由表更新
+
+| 阶段 | 状态 | 验证 |
+|------|------|------|
+| 8 WS + Web UI + 独立 Shell | ✅ | 烟测：TCP shell / WS shell / `/api/status` / `/` 均通过；`go test -race ./...` 全绿 |
+
 
 - **控制消息用 JSON**：可读、调试友好；单条 `info` 量级下开销可忽略。若将来吞吐成为瓶颈，可换二进制编码而不动消息语义。
 - **一条会话一条 uci_net 连接**：保留 `session_id` / `seq` 字段，为将来的干线多路复用留口；当前不做。

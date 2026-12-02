@@ -62,6 +62,17 @@ func newConn(c net.Conn) *conn {
 	}
 }
 
+// NewRawConn wraps a net.Conn that already has a buffered reader (e.g. after
+// peeking at the first byte for connection sniffing). The buffered reader is
+// used for reading; writes go directly to c.
+func NewRawConn(br *bufio.Reader, c net.Conn) Conn {
+	return &conn{
+		c: c,
+		r: br,
+		w: bufio.NewWriterSize(c, 64<<10),
+	}
+}
+
 func (c *conn) ReadMessage() (*protocol.Message, error) {
 	payload, err := protocol.ReadFrame(c.r)
 	if err != nil {

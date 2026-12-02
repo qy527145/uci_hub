@@ -113,12 +113,13 @@ func LoadNode(path string) (node.Config, error) {
 }
 
 type gatewayFile struct {
-	Role     string                  `toml:"role"`
-	Listen   string                  `toml:"listen"`
-	Token    string                  `toml:"token"`
-	Backends []gateway.BackendConfig `toml:"backends"`
-	Policy   policyFile              `toml:"policy"`
-	Billing  billingFile             `toml:"billing"`
+	Role      string                  `toml:"role"`
+	Listen    string                  `toml:"listen"`
+	WebListen string                  `toml:"web_listen"`
+	Token     string                  `toml:"token"`
+	Backends  []gateway.BackendConfig `toml:"backends"`
+	Policy    policyFile              `toml:"policy"`
+	Billing   billingFile             `toml:"billing"`
 }
 
 type policyFile struct {
@@ -150,6 +151,7 @@ func LoadGateway(path string) (gateway.Config, error) {
 	if f.Listen != "" {
 		cfg.Listen = f.Listen
 	}
+	cfg.WebListen = f.WebListen
 	cfg.Token = f.Token
 	cfg.Backends = f.Backends
 	if f.Policy.Lifecycle != "" {

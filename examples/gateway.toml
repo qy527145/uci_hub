@@ -1,6 +1,10 @@
 # gateway.toml — sessions, auth, scheduling, billing.
 role = "gateway"
 listen = "0.0.0.0:1717"
+# web_listen 启用后，在此端口同时提供 Web 管理界面（React）和 WebSocket uci_net 接入。
+# 界面地址: http://HOST:8080/   WS uci_net: ws://HOST:8080/ucinet
+# 两者与原 TCP uci_net 端口相互独立，可只开其一。
+# web_listen = "0.0.0.0:8080"
 token = ""
 
 # Downstream compute servers. A backend may be another Gateway (cascade).

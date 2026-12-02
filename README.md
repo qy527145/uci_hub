@@ -11,20 +11,30 @@
 
 ## 实现
 
-单个 Go 二进制，三种 profile 覆盖全部角色：
+单个 Go 二进制（`uci_hub`），三种 profile 覆盖全部角色；另有独立的 `uci_shell` 二进制：
 
 | profile | 向上 | 向下 |
 |---------|------|------|
-| `shell` | UCI（stdio，界面或上游 Gateway 的引擎位） | uci_net 客户端 |
+| `shell` / `uci_shell` | UCI（stdio，界面或上游 Gateway 的引擎位） | uci_net 客户端（TCP 或 WebSocket） |
 | `node` | uci_net 服务端 | 真 UCI 引擎进程 |
-| `gateway` | uci_net 服务端 | 下游 Node / Gateway（uci_net），或真实 Shell_g 进程 |
+| `gateway` | uci_net 服务端 + 可选 Web UI（React） | 下游 Node / Gateway（uci_net），或真实 Shell_g 进程 |
 
-已落地：长度前缀分帧的 `uci_net` 协议（JSON 信封 + 原样 UCI 行）、TCP transport、握手透传、会话状态快照（`setoption` / `ucinewgame` / `position`）、保留窗口 + `seq` 补发、`RESUME` / `REPLAY` 恢复、后端故障切换重放、四种调度器、on-demand / pool 生命周期、独占/排队分配、Gateway 侧计量、token 鉴权、引擎崩溃重启、级联。
+已落地：长度前缀分帧的 `uci_net` 协议（JSON 信封 + 原样 UCI 行）、TCP transport、**WebSocket transport**（`ws://` / `wss://`）、**单端口复用**（同一端口同时提供 Web UI、`/api/status` 状态接口、`/ucinet` WS uci_net）、握手透传、会话状态快照（`setoption` / `ucinewgame` / `position`）、保留窗口 + `seq` 补发、`RESUME` / `REPLAY` 恢复、后端故障切换重放、四种调度器、on-demand / pool 生命周期、独占/排队分配、Gateway 侧计量、token 鉴权、引擎崩溃重启、级联。
 
 ## 构建
 
 ```sh
+# 多合一二进制（shell / node / gateway 子命令）
 go build -o bin/uci_hub ./cmd/uci_hub
+
+# 独立 shell 二进制（部署到棋类 GUI 旁，不携带 node/gateway 代码）
+go build -o bin/uci_shell ./cmd/uci_shell
+```
+
+Web 管理界面源码在 `web/`，使用 bun + Vite + React 构建为单文件，已嵌入二进制：
+
+```sh
+cd web && bun install && bun run build   # 输出到 internal/gateway/webdist/
 ```
 
 ## 快速开始
@@ -37,13 +47,19 @@ cp examples/gateway.toml gateway.toml
 # 编辑 node.toml 的 engine_path，gateway.toml 的 [[backends]] 指向 node
 
 ./bin/uci_hub node --config node.toml
-./bin/uci_hub gateway --config gateway.toml
+./bin/uci_hub gateway --config gateway.toml --web-listen 0.0.0.0:8080
 
-# 界面侧：把下面这个命令当成引擎加载，或直接管道驱动
-printf 'uci\nisready\ngo depth 20\nquit\n' | ./bin/uci_hub shell --addr 127.0.0.1:1717
+# TCP 接入（棋类 GUI 把下面命令当引擎加载）
+./bin/uci_shell --addr 127.0.0.1:1717
+
+# WebSocket 接入（同一 Web 端口，单服务单端口）
+./bin/uci_shell --addr ws://127.0.0.1:8080
+
+# 或者用管道驱动
+printf 'uci\nisready\ngo depth 20\nquit\n' | ./bin/uci_shell --addr 127.0.0.1:1717
 ```
 
-`shell` 的 `--addr` / `$UCI_HUB_ADDR` 会覆盖配置，Gateway 可以据此为每个会话拉起一个指向不同算力的 Shell。配置项见 [examples/](./examples/)。
+`--web-listen` 启用后，`http://HOST:8080/` 提供 React 管理界面，`/api/status` 提供 JSON 状态，`/ucinet` 提供 WebSocket uci_net 接入，三者共享同一端口。
 
 ## 测试
 

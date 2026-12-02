@@ -18,6 +18,15 @@ import (
 	"uci_hub/internal/transport"
 )
 
+// selectTransport picks the transport by address scheme: ws:// or wss:// use
+// the WebSocket transport, anything else uses raw TCP.
+func selectTransport(addr string) transport.Transport {
+	if strings.HasPrefix(addr, "ws://") || strings.HasPrefix(addr, "wss://") {
+		return transport.WS{}
+	}
+	return transport.TCP{}
+}
+
 // Config describes a Shell.
 type Config struct {
 	Addr            string
@@ -343,7 +352,8 @@ func (r *runner) connectLoop(ctx context.Context) {
 }
 
 func (r *runner) connectOnce(ctx context.Context) (*remote.Client, error) {
-	client, err := remote.Dial(ctx, transport.TCP{}, r.cfg.Addr, remote.Config{
+	trans := selectTransport(r.cfg.Addr)
+	client, err := remote.Dial(ctx, trans, r.cfg.Addr, remote.Config{
 		Client:       "shell",
 		Token:        r.cfg.Token,
 		PingInterval: r.cfg.PingInterval,

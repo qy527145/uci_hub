@@ -111,7 +111,8 @@ func runNode(ctx context.Context, args []string, log *slog.Logger) {
 func runGateway(ctx context.Context, args []string, log *slog.Logger) {
 	fs := flag.NewFlagSet("gateway", flag.ExitOnError)
 	configPath := fs.String("config", "", "path to gateway.toml")
-	listen := fs.String("listen", "", "listen address")
+	listen := fs.String("listen", "", "uci_net listen address")
+	webListen := fs.String("web-listen", "", "HTTP web UI + WS listen address (e.g. 0.0.0.0:8080)")
 	_ = fs.Parse(args)
 
 	cfg, err := config.LoadGateway(*configPath)
@@ -121,9 +122,20 @@ func runGateway(ctx context.Context, args []string, log *slog.Logger) {
 	if *listen != "" {
 		cfg.Listen = *listen
 	}
+	if *webListen != "" {
+		cfg.WebListen = *webListen
+	}
 	srv, err := gateway.New(cfg, nil, log)
 	if err != nil {
 		fatal(log, err)
+	}
+	if cfg.WebListen != "" {
+		go func() {
+			log.Info("gateway web UI", "addr", cfg.WebListen)
+			if err := srv.ServeHTTP(ctx, cfg.WebListen); err != nil && ctx.Err() == nil {
+				log.Error("web listener failed", "err", err)
+			}
+		}()
 	}
 	if err := srv.ListenAndServe(ctx); err != nil {
 		fatal(log, err)
