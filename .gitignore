@@ -2,3 +2,5 @@ bin/
 web/node_modules/
 web/dist/
 *.toml.local
+gateway-state.json
+.dev-state.json

@@ -1,9 +1,11 @@
 # gateway.toml — sessions, auth, scheduling, billing.
 role = "gateway"
-listen = "0.0.0.0:1717"
-# web_listen 启用后，在此端口同时提供 Web 管理界面（React）和 WebSocket uci_net 接入。
-# 界面地址: http://HOST:8080/   WS uci_net: ws://HOST:8080/ucinet
-# 两者与原 TCP uci_net 端口相互独立，可只开其一。
+listen = "0.0.0.0:11717"
+# listen 是唯一端口：同时提供 Web 管理界面、管理 API、WebSocket uci_net
+# 和原生 TCP uci_net（按首字节分流）。
+#   界面:   http://HOST:11717/
+#   WS:     ws://HOST:11717/ucinet
+# 如需把 Web 单独放到别的端口，可额外设置 web_listen。
 # web_listen = "0.0.0.0:8080"
 token = ""
 
@@ -26,7 +28,7 @@ allocation = "exclusive"    # exclusive | queue | quota
 scheduler = "least_load"    # round_robin | least_load | affinity | weighted
 resume_window = "60s"
 queue_timeout = "30s"
-# shell_path = "/usr/local/bin/uci_hub"   # literal Shell_g backends (default: direct uci_net)
+# shell_path = "/usr/local/bin/uci_shell"  # literal Shell_g backends (default: direct uci_net)
 
 
 [billing]

@@ -10,28 +10,28 @@ import (
 // BackendConfig is one downstream compute server (or downstream Gateway, for
 // cascading).
 type BackendConfig struct {
-	Addr        string `toml:"addr"`
-	EngineType  string `toml:"engine_type"`
-	Token       string `toml:"token"`
-	Weight      int    `toml:"weight"`
-	MaxSessions int    `toml:"max_sessions"`
+	Addr        string `toml:"addr" json:"addr"`
+	EngineType  string `toml:"engine_type" json:"engine_type,omitempty"`
+	Token       string `toml:"token" json:"token,omitempty"`
+	Weight      int    `toml:"weight" json:"weight,omitempty"`
+	MaxSessions int    `toml:"max_sessions" json:"max_sessions,omitempty"`
 }
 
 // PolicyConfig selects mechanism implementations. Every knob is a string so
 // the core stays policy-free; see internal/gateway's scheduler/lifecycle
 // implementations.
 type PolicyConfig struct {
-	Lifecycle    string
-	PoolSize     int
-	Allocation   string
-	Scheduler    string
-	ResumeWindow int64 // seconds, resolved at load time
-	QueueTimeout int64 // seconds
+	Lifecycle    string `json:"lifecycle"`
+	PoolSize     int    `json:"pool_size,omitempty"`
+	Allocation   string `json:"allocation"`
+	Scheduler    string `json:"scheduler"`
+	ResumeWindow int64  `json:"resume_window"` // seconds, resolved at load time
+	QueueTimeout int64  `json:"queue_timeout"` // seconds
 	// ShellPath, when set, makes the Gateway realize the documented
 	// "backend = a group of Shell_g" shape literally: instead of dialing
 	// uci_net directly, it spawns this binary as `shell --addr <backend>`
 	// and treats its stdio as an ordinary UCI engine.
-	ShellPath string
+	ShellPath string `json:"shell_path,omitempty"`
 }
 
 // BillingConfig controls Gateway-side metering.

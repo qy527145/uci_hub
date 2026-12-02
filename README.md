@@ -47,19 +47,19 @@ cp examples/gateway.toml gateway.toml
 # 编辑 node.toml 的 engine_path，gateway.toml 的 [[backends]] 指向 node
 
 ./bin/uci_hub node --config node.toml
-./bin/uci_hub gateway --config gateway.toml --web-listen 0.0.0.0:8080
+./bin/uci_gateway --config gateway.toml        # 默认 0.0.0.0:11717
 
-# TCP 接入（棋类 GUI 把下面命令当引擎加载）
-./bin/uci_shell --addr 127.0.0.1:1717
-
-# WebSocket 接入（同一 Web 端口，单服务单端口）
-./bin/uci_shell --addr ws://127.0.0.1:8080
+# 同一端口同时提供：管理后台 http://127.0.0.1:11717/
+#                   WS 接入  ws://127.0.0.1:11717/ucinet
+# 客户端接入（棋类 GUI 把下面命令当引擎加载）
+./bin/uci_shell --addr ws://127.0.0.1:11717
+./bin/uci_shell --addr 127.0.0.1:11717         # 纯 TCP 也可
 
 # 或者用管道驱动
-printf 'uci\nisready\ngo depth 20\nquit\n' | ./bin/uci_shell --addr 127.0.0.1:1717
+printf 'uci\nisready\ngo depth 20\nquit\n' | ./bin/uci_shell --addr 127.0.0.1:11717
 ```
 
-`--web-listen` 启用后，`http://HOST:8080/` 提供 React 管理界面，`/api/status` 提供 JSON 状态，`/ucinet` 提供 WebSocket uci_net 接入，三者共享同一端口。
+Gateway 默认单端口（`--host 0.0.0.0 --port 11717`）：`/` 是 React 管理后台，`/api/*` 是管理 API，`/ucinet` 是 WebSocket uci_net，同时该端口也接受原生 TCP uci_net 连接（首字节嗅探分流）。
 
 ## 测试
 

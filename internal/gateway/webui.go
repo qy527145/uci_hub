@@ -1,8 +1,8 @@
-// Single-port serving for the Gateway: HTTP (web UI + status API + WS uci_net
-// upgrade) and raw TCP uci_net share one port. The first byte decides routing:
-// a raw uci_net frame always starts with 0x00 (the high byte of a big-endian
-// uint32 length for any payload ≤ 16 MiB), while every HTTP method starts
-// with an ASCII letter.
+// Single-port serving for the Gateway. By default one TCP port carries both
+// HTTP (React console, admin API, WS uci_net upgrade) and raw TCP uci_net.
+// The first byte decides routing: a raw uci_net frame always starts with 0x00
+// (high byte of a big-endian uint32 length ≤ 16 MiB), while every HTTP method
+// starts with an ASCII letter.
 package gateway
 
 import (
@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -19,75 +20,82 @@ import (
 	"uci_hub/internal/transport"
 )
 
-// ServeHTTP binds addr and serves the web UI + WS uci_net on it. The raw
-// uci_net TCP listener (g.cfg.Listen) is unaffected. ServeHTTP blocks until
-// ctx ends.
+// Serve binds cfg.Listen and serves the combined HTTP + raw-TCP port. It
+// blocks until ctx ends or Close is called.
+func (g *Server) Serve(ctx context.Context) error {
+	ln, err := net.Listen("tcp", g.cfg.Listen)
+	if err != nil {
+		return err
+	}
+	g.mu.Lock()
+	g.netLn = ln
+	g.wsLn = transport.NewWSListener(ln.Addr())
+	wsLn := g.wsLn
+	g.mu.Unlock()
+	return g.serve(ctx, ln, wsLn)
+}
+
+// ServeHTTP binds addr for a web-only listener (used when web_listen is set
+// in addition to the combined port). It serves only HTTP + WS, no raw TCP.
 func (g *Server) ServeHTTP(ctx context.Context, addr string) error {
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return err
 	}
+	wsLn := transport.NewWSListener(ln.Addr())
 	g.mu.Lock()
-	g.wsLn = transport.NewWSListener(ln.Addr())
-	wsLn := g.wsLn
+	if g.wsLn == nil {
+		g.wsLn = wsLn
+	}
 	g.mu.Unlock()
-
-	// HTTP mux: WS endpoint + status API + dashboard.
-	mux := http.NewServeMux()
-	mux.HandleFunc(transport.DefaultWSPath, func(rw http.ResponseWriter, r *http.Request) {
-		transport.AcceptWS(rw, r, wsLn)
-	})
-	mux.HandleFunc("/api/status", func(rw http.ResponseWriter, r *http.Request) {
-		if !g.checkWebAuth(rw, r) {
-			return
-		}
-		rw.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(rw).Encode(g.statusSnapshot())
-	})
-	mux.HandleFunc("/", func(rw http.ResponseWriter, r *http.Request) {
-		if !g.checkWebAuth(rw, r) {
-			return
-		}
-		rw.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = rw.Write([]byte(dashboardHTML))
-	})
-
-	// httpLn receives connections sniffed as HTTP (non-0x00 first byte).
 	httpLn := newChanListener(ln.Addr())
-	// wsLn receives WS-upgraded uci_net conns.
-
-	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	srv := g.httpServer()
 	go func() { _ = srv.Serve(httpLn) }()
-
-	// Feed WS-upgraded connections into the gateway's normal session loop.
 	go func() {
-		for {
-			c, err := wsLn.Accept()
-			if err != nil {
-				return
-			}
-			g.mu.Lock()
-			g.conns[c] = struct{}{}
-			g.mu.Unlock()
-			go func(c transport.Conn) {
-				defer func() {
-					g.mu.Lock()
-					delete(g.conns, c)
-					g.mu.Unlock()
-					_ = c.Close()
-				}()
-				g.handleConn(ctx, c)
-			}(c)
+		for c := range wsConnIter(wsLn) {
+			g.serveConn(ctx, c)
 		}
 	}()
-
-	// Accept-and-sniff loop.
 	go func() {
 		for {
 			raw, err := ln.Accept()
 			if err != nil {
 				httpLn.close()
-				wsLn.Close()
+				return
+			}
+			httpLn.deliver(raw)
+		}
+	}()
+	select {
+	case <-ctx.Done():
+	case <-g.closeCh:
+	}
+	_ = ln.Close()
+	shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_ = srv.Shutdown(shutCtx)
+	return nil
+}
+
+// serve runs the combined accept-and-sniff loop on ln.
+func (g *Server) serve(ctx context.Context, ln net.Listener, wsLn *transport.WSListener) error {
+	g.log.Info("gateway listening", "addr", ln.Addr().String(), "backends", len(g.backends),
+		"lifecycle", g.cfg.Policy.Lifecycle, "scheduler", g.cfg.Policy.Scheduler)
+
+	httpLn := newChanListener(ln.Addr())
+	srv := g.httpServer()
+	go func() { _ = srv.Serve(httpLn) }()
+	go func() {
+		for c := range wsConnIter(wsLn) {
+			g.serveConn(ctx, c)
+		}
+	}()
+
+	go func() {
+		for {
+			raw, err := ln.Accept()
+			if err != nil {
+				httpLn.close()
 				return
 			}
 			go func(raw net.Conn) {
@@ -98,23 +106,9 @@ func (g *Server) ServeHTTP(ctx context.Context, addr string) error {
 					return
 				}
 				if b[0] == 0x00 {
-					// Raw uci_net frame.
-					conn := transport.NewRawConn(br, raw)
-					g.mu.Lock()
-					g.conns[conn] = struct{}{}
-					g.mu.Unlock()
-					go func() {
-						defer func() {
-							g.mu.Lock()
-							delete(g.conns, conn)
-							g.mu.Unlock()
-							_ = conn.Close()
-						}()
-						g.handleConn(ctx, conn)
-					}()
+					g.serveConn(ctx, transport.NewRawConn(br, raw))
 					return
 				}
-				// HTTP (ASCII method byte).
 				httpLn.deliver(brConn{nc: raw, br: br})
 			}(raw)
 		}
@@ -131,6 +125,70 @@ func (g *Server) ServeHTTP(ctx context.Context, addr string) error {
 	return nil
 }
 
+// serveConn tracks one uci_net connection and runs the session loop.
+func (g *Server) serveConn(ctx context.Context, c transport.Conn) {
+	g.mu.Lock()
+	g.conns[c] = struct{}{}
+	g.mu.Unlock()
+	defer func() {
+		g.mu.Lock()
+		delete(g.conns, c)
+		g.mu.Unlock()
+		_ = c.Close()
+	}()
+	g.handleConn(ctx, c)
+}
+
+// wsConnIter turns a WSListener into a channel iteration.
+func wsConnIter(l *transport.WSListener) <-chan transport.Conn {
+	ch := make(chan transport.Conn)
+	go func() {
+		defer close(ch)
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			ch <- c
+		}
+	}()
+	return ch
+}
+
+// httpServer builds the mux: WS endpoint, admin API, dashboard.
+func (g *Server) httpServer() *http.Server {
+	mux := http.NewServeMux()
+	mux.HandleFunc(transport.DefaultWSPath, func(rw http.ResponseWriter, r *http.Request) {
+		transport.AcceptWS(rw, r, g.wsListener())
+	})
+	g.registerAdminRoutes(mux)
+	// Client binaries for the onboarding page: served from ./downloads (or
+	// $UCI_HUB_DOWNLOADS) when present; absent files just 404.
+	dlDir := os.Getenv("UCI_HUB_DOWNLOADS")
+	if dlDir == "" {
+		dlDir = "downloads"
+	}
+	mux.Handle("/downloads/", http.StripPrefix("/downloads/", http.FileServer(http.Dir(dlDir))))
+	mux.HandleFunc("/", func(rw http.ResponseWriter, r *http.Request) {
+		if !g.checkWebAuth(rw, r) {
+			return
+		}
+		if r.URL.Path != "/" {
+			http.NotFound(rw, r)
+			return
+		}
+		rw.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = rw.Write([]byte(dashboardHTML))
+	})
+	return &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+}
+
+func (g *Server) wsListener() *transport.WSListener {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.wsLn
+}
+
 // --- chanListener -----------------------------------------------------------
 
 // chanListener is a net.Listener backed by a channel; it feeds pre-peeked
@@ -143,11 +201,7 @@ type chanListener struct {
 }
 
 func newChanListener(addr net.Addr) *chanListener {
-	return &chanListener{
-		ch:   make(chan net.Conn, 64),
-		done: make(chan struct{}),
-		addr: addr,
-	}
+	return &chanListener{ch: make(chan net.Conn, 64), done: make(chan struct{}), addr: addr}
 }
 
 func (l *chanListener) deliver(c net.Conn) {
@@ -170,43 +224,34 @@ func (l *chanListener) Accept() (net.Conn, error) {
 	}
 }
 
-func (l *chanListener) close() {
-	l.once.Do(func() { close(l.done) })
-}
-
+func (l *chanListener) close() { l.once.Do(func() { close(l.done) }) }
 func (l *chanListener) Close() error {
 	l.close()
 	return nil
 }
-
 func (l *chanListener) Addr() net.Addr { return l.addr }
 
 // --- brConn -----------------------------------------------------------------
 
-// brConn replays buffered (peeked) bytes back to the HTTP server so it sees a
-// full request.
+// brConn replays buffered (peeked) bytes back to the HTTP server.
 type brConn struct {
 	nc net.Conn
 	br *bufio.Reader
 }
 
-func (c brConn) Read(p []byte) (int, error)  { return c.br.Read(p) }
-func (c brConn) Write(p []byte) (int, error) { return c.nc.Write(p) }
-func (c brConn) Close() error                { return c.nc.Close() }
-func (c brConn) LocalAddr() net.Addr         { return c.nc.LocalAddr() }
-func (c brConn) RemoteAddr() net.Addr        { return c.nc.RemoteAddr() }
-func (c brConn) SetDeadline(t time.Time) error {
-	return c.nc.SetDeadline(t)
-}
-func (c brConn) SetReadDeadline(t time.Time) error {
-	return c.nc.SetReadDeadline(t)
-}
-func (c brConn) SetWriteDeadline(t time.Time) error {
-	return c.nc.SetWriteDeadline(t)
-}
+func (c brConn) Read(p []byte) (int, error)         { return c.br.Read(p) }
+func (c brConn) Write(p []byte) (int, error)        { return c.nc.Write(p) }
+func (c brConn) Close() error                       { return c.nc.Close() }
+func (c brConn) LocalAddr() net.Addr                { return c.nc.LocalAddr() }
+func (c brConn) RemoteAddr() net.Addr               { return c.nc.RemoteAddr() }
+func (c brConn) SetDeadline(t time.Time) error      { return c.nc.SetDeadline(t) }
+func (c brConn) SetReadDeadline(t time.Time) error  { return c.nc.SetReadDeadline(t) }
+func (c brConn) SetWriteDeadline(t time.Time) error { return c.nc.SetWriteDeadline(t) }
 
 // --- auth / status ----------------------------------------------------------
 
+// checkWebAuth enforces the shared token on the console/API via Bearer or
+// ?token= when one is configured.
 func (g *Server) checkWebAuth(rw http.ResponseWriter, r *http.Request) bool {
 	if g.cfg.Token == "" {
 		return true
@@ -226,11 +271,11 @@ func (g *Server) checkWebAuth(rw http.ResponseWriter, r *http.Request) bool {
 
 // StatusSnapshot is the JSON payload of GET /api/status.
 type StatusSnapshot struct {
-	Addr      string            `json:"addr"`
-	Version   string            `json:"version"`
-	UptimeSec int64             `json:"uptime_sec"`
-	Sessions  []SessionStatus   `json:"sessions"`
-	Backends  []BackendStatus   `json:"backends"`
+	Addr      string          `json:"addr"`
+	Version   string          `json:"version"`
+	UptimeSec int64           `json:"uptime_sec"`
+	Sessions  []SessionStatus `json:"sessions"`
+	Backends  []BackendStatus `json:"backends"`
 }
 
 // SessionStatus is one entry in StatusSnapshot.Sessions.

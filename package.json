@@ -1,0 +1,15 @@
+{
+  "name": "uci-hub",
+  "private": true,
+  "version": "0.2.0",
+  "type": "module",
+  "scripts": {
+    "build:web": "cd web && bun install && bun run build",
+    "build": "bun run build:web && bun scripts/build.ts",
+    "build:linux": "bun run build:web && bun scripts/build.ts linux",
+    "build:mac": "bun run build:web && bun scripts/build.ts mac",
+    "build:win": "bun run build:web && bun scripts/build.ts win",
+    "dev": "bun run build:web && bun scripts/dev.ts",
+    "test": "go test ./..."
+  }
+}

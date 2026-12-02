@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -27,10 +28,12 @@ type Config struct {
 	Billing   BillingConfig
 }
 
-// DefaultConfig returns a Gateway config with documented defaults.
+// DefaultConfig returns a Gateway config with documented defaults. The single
+// port 11717 serves the web console, the admin API, WS uci_net and raw TCP
+// uci_net.
 func DefaultConfig() Config {
 	return Config{
-		Listen: "0.0.0.0:1717",
+		Listen: "0.0.0.0:11717",
 		Policy: PolicyConfig{
 			Lifecycle:    "on_demand",
 			Allocation:   "exclusive",
@@ -92,23 +95,31 @@ type Server struct {
 	trans     transport.Transport
 	log       *slog.Logger
 	sched     Scheduler
-	backends  []*Backend
 	billing   *biller
 	startedAt time.Time
 
-	mu      sync.Mutex
-	ln      transport.Listener
-	wsLn    *transport.WSListener
-	httpSrv *http.Server
-	session map[string]*Session
-	conns   map[transport.Conn]struct{}
-	closed  bool
-	closeCh chan struct{}
-	pool    *pool
+	mu        sync.Mutex
+	ln        transport.Listener
+	wsLn      *transport.WSListener
+	netLn     net.Listener
+	httpSrv   *http.Server
+	session   map[string]*Session
+	conns     map[transport.Conn]struct{}
+	closed    bool
+	closeCh   chan struct{}
+	pool      *pool
+	backends  []*Backend
+	stateFile string
 }
 
 // New creates a Gateway.
 func New(cfg Config, trans transport.Transport, log *slog.Logger) (*Server, error) {
+	return NewWithState(cfg, trans, log, "")
+}
+
+// NewWithState is New plus a persisted admin state file (backends + policy).
+// An empty statePath keeps everything in memory only.
+func NewWithState(cfg Config, trans transport.Transport, log *slog.Logger, statePath string) (*Server, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
@@ -136,6 +147,9 @@ func New(cfg Config, trans transport.Transport, log *slog.Logger) (*Server, erro
 	for _, bc := range cfg.Backends {
 		g.backends = append(g.backends, &Backend{cfg: bc})
 	}
+	if statePath != "" {
+		g.loadState(statePath)
+	}
 	if cfg.Policy.Lifecycle == "pool" && cfg.Policy.PoolSize > 0 {
 		g.pool = newPool(cfg.Policy.PoolSize, func() (*backendSession, error) {
 			return g.dialBackend(context.Background(), "", 0)
@@ -146,71 +160,22 @@ func New(cfg Config, trans transport.Transport, log *slog.Logger) (*Server, erro
 }
 
 // ListenAndServe binds the configured address and serves until ctx is done.
+// One port serves both HTTP (console + admin API + WS) and raw TCP uci_net.
 func (g *Server) ListenAndServe(ctx context.Context) error {
-	ln, err := g.trans.Listen(g.cfg.Listen)
-	if err != nil {
-		return err
-	}
-	g.mu.Lock()
-	g.ln = ln
-	g.mu.Unlock()
 	return g.Serve(ctx)
-}
-
-// Serve accepts uci_net connections on the current listener.
-func (g *Server) Serve(ctx context.Context) error {
-	g.mu.Lock()
-	ln := g.ln
-	g.mu.Unlock()
-	if ln == nil {
-		return errors.New("gateway: listener not initialized")
-	}
-	g.log.Info("gateway listening", "addr", ln.Addr().String(), "backends", len(g.backends),
-		"lifecycle", g.cfg.Policy.Lifecycle, "scheduler", g.cfg.Policy.Scheduler)
-
-	stop := make(chan struct{})
-	go func() {
-		select {
-		case <-ctx.Done():
-		case <-g.closeCh:
-		}
-		close(stop)
-		_ = ln.Close()
-	}()
-
-	for {
-		conn, err := ln.Accept()
-		if err != nil {
-			select {
-			case <-stop:
-				return nil
-			default:
-				return err
-			}
-		}
-		g.mu.Lock()
-		g.conns[conn] = struct{}{}
-		g.mu.Unlock()
-		go func() {
-			defer func() {
-				g.mu.Lock()
-				delete(g.conns, conn)
-				g.mu.Unlock()
-				_ = conn.Close()
-			}()
-			g.handleConn(ctx, conn)
-		}()
-	}
 }
 
 // Addr returns the bound listen address.
 func (g *Server) Addr() string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.ln == nil {
-		return g.cfg.Listen
+	if g.netLn != nil {
+		return g.netLn.Addr().String()
 	}
-	return g.ln.Addr().String()
+	if g.ln != nil {
+		return g.ln.Addr().String()
+	}
+	return g.cfg.Listen
 }
 
 // Close stops the Gateway, its sessions and any pre-warmed pool.
@@ -222,6 +187,7 @@ func (g *Server) Close() error {
 	}
 	g.closed = true
 	ln := g.ln
+	netLn := g.netLn
 	sessions := make([]*Session, 0, len(g.session))
 	for _, s := range g.session {
 		sessions = append(sessions, s)
@@ -235,6 +201,9 @@ func (g *Server) Close() error {
 	close(g.closeCh)
 	if ln != nil {
 		_ = ln.Close()
+	}
+	if netLn != nil {
+		_ = netLn.Close()
 	}
 	for _, s := range sessions {
 		s.close("gateway shutting down")

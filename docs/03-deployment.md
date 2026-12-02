@@ -8,9 +8,9 @@
 
 一份核心二进制 `uci_hub`，靠 profile（子命令 + 配置）区分角色：
 
-- `uci_hub shell`：用户侧或 Gateway 内部的空壳客户端。
+- `uci_shell`：用户侧或 Gateway 内部的空壳客户端。
 - `uci_hub node`：算力服务器。
-- `uci_hub gateway`：网关（大脑）。
+- `uci_gateway`：网关（大脑，含 Web 管理后台）。
 
 用户侧的 `shell` 对象棋界面而言就是一个"引擎 exe"，在界面里当普通引擎加载即可。
 
@@ -65,7 +65,7 @@ Gateway 富且策略全走配置（机制 vs 策略，见架构文档第 6 节�
 ```toml
 # gateway.toml
 role   = "gateway"
-listen = "0.0.0.0:1717"
+listen = "0.0.0.0:11717"
 
 # 下游算力服务器池（也可以配成下游 gateway 地址，实现级联）
 [[backends]]

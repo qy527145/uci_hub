@@ -1,0 +1,329 @@
+// Admin API: runtime management of backends and policy, persisted to a state
+// file so the console's changes survive restarts. Billing and multi-tenant
+// endpoints are deliberately stubbed (reserved for stage 7).
+package gateway
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"os"
+	"time"
+
+	"uci_hub/internal/protocol"
+	"uci_hub/internal/transport"
+)
+
+// AdminConfig is the persisted admin state.
+type AdminConfig struct {
+	Backends []BackendConfig `json:"backends"`
+	Policy   PolicyConfig    `json:"policy"`
+}
+
+// loadState merges a previously saved state file into the config.
+func (g *Server) loadState(path string) {
+	g.stateFile = path
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	var st AdminConfig
+	if err := json.Unmarshal(data, &st); err != nil {
+		g.log.Warn("gateway: bad state file, ignoring", "err", err)
+		return
+	}
+	if len(st.Backends) > 0 {
+		g.backends = nil
+		for _, bc := range st.Backends {
+			g.backends = append(g.backends, &Backend{cfg: bc})
+		}
+	}
+	if st.Policy.Scheduler != "" {
+		g.cfg.Policy.Scheduler = st.Policy.Scheduler
+	}
+	if st.Policy.Allocation != "" {
+		g.cfg.Policy.Allocation = st.Policy.Allocation
+	}
+	if st.Policy.Lifecycle != "" {
+		g.cfg.Policy.Lifecycle = st.Policy.Lifecycle
+	}
+	if st.Policy.ResumeWindow > 0 {
+		g.cfg.Policy.ResumeWindow = st.Policy.ResumeWindow
+	}
+	if st.Policy.QueueTimeout > 0 {
+		g.cfg.Policy.QueueTimeout = st.Policy.QueueTimeout
+	}
+	if st.Policy.ShellPath != "" {
+		g.cfg.Policy.ShellPath = st.Policy.ShellPath
+	}
+	if sched, err := NewScheduler(g.cfg.Policy.Scheduler); err == nil {
+		g.sched = sched
+	}
+}
+
+// saveState persists the current admin-visible config.
+func (g *Server) saveState() {
+	if g.stateFile == "" {
+		return
+	}
+	g.mu.Lock()
+	st := AdminConfig{
+		Backends: make([]BackendConfig, 0, len(g.backends)),
+		Policy:   g.cfg.Policy,
+	}
+	for _, b := range g.backends {
+		st.Backends = append(st.Backends, b.cfg)
+	}
+	g.mu.Unlock()
+	data, err := json.MarshalIndent(st, "", "  ")
+	if err != nil {
+		return
+	}
+	tmp := g.stateFile + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		g.log.Warn("gateway: save state failed", "err", err)
+		return
+	}
+	_ = os.Rename(tmp, g.stateFile)
+}
+
+// AddBackend registers a new compute backend at runtime.
+func (g *Server) AddBackend(cfg BackendConfig) error {
+	if cfg.Addr == "" {
+		return errors.New("addr is required")
+	}
+	g.mu.Lock()
+	for _, b := range g.backends {
+		if b.cfg.Addr == cfg.Addr {
+			g.mu.Unlock()
+			return errors.New("backend already exists")
+		}
+	}
+	g.backends = append(g.backends, &Backend{cfg: cfg})
+	g.mu.Unlock()
+	g.saveState()
+	return nil
+}
+
+// RemoveBackend drops a backend; sessions already bound to it are left alone
+// (they fail over naturally when it goes away).
+func (g *Server) RemoveBackend(addr string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for i, b := range g.backends {
+		if b.cfg.Addr == addr {
+			g.backends = append(g.backends[:i], g.backends[i+1:]...)
+			g.saveState()
+			return nil
+		}
+	}
+	return errors.New("backend not found")
+}
+
+// SetPolicy hot-swaps the scheduling policy and rebuilds the scheduler.
+func (g *Server) SetPolicy(p PolicyConfig) error {
+	if p.Scheduler != "" {
+		if _, err := NewScheduler(p.Scheduler); err != nil {
+			return err
+		}
+	}
+	g.mu.Lock()
+	if p.Lifecycle != "" {
+		g.cfg.Policy.Lifecycle = p.Lifecycle
+	}
+	if p.Allocation != "" {
+		g.cfg.Policy.Allocation = p.Allocation
+	}
+	if p.Scheduler != "" {
+		g.cfg.Policy.Scheduler = p.Scheduler
+	}
+	if p.ResumeWindow > 0 {
+		g.cfg.Policy.ResumeWindow = p.ResumeWindow
+	}
+	if p.QueueTimeout > 0 {
+		g.cfg.Policy.QueueTimeout = p.QueueTimeout
+	}
+	if p.ShellPath != "" {
+		g.cfg.Policy.ShellPath = p.ShellPath
+	}
+	g.mu.Unlock()
+	if p.Scheduler != "" {
+		if sched, err := NewScheduler(p.Scheduler); err == nil {
+			g.mu.Lock()
+			g.sched = sched
+			g.mu.Unlock()
+		}
+	}
+	g.saveState()
+	return nil
+}
+
+// CurrentPolicy returns the effective policy.
+func (g *Server) CurrentPolicy() PolicyConfig {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.cfg.Policy
+}
+
+// registerAdminRoutes mounts the admin API on mux.
+func (g *Server) registerAdminRoutes(mux *http.ServeMux) {
+	wrap := func(h http.HandlerFunc) http.HandlerFunc {
+		return func(rw http.ResponseWriter, r *http.Request) {
+			if !g.checkWebAuth(rw, r) {
+				return
+			}
+			h(rw, r)
+		}
+	}
+	mux.HandleFunc("/api/status", wrap(g.apiStatus))
+	mux.HandleFunc("/api/backends", wrap(g.apiBackends))
+	mux.HandleFunc("/api/policy", wrap(g.apiPolicy))
+	mux.HandleFunc("/api/guide", wrap(g.apiGuide))
+	mux.HandleFunc("/api/billing", wrap(g.apiBilling))
+	mux.HandleFunc("/api/tenants", wrap(g.apiTenants))
+}
+
+func writeJSON(rw http.ResponseWriter, code int, v any) {
+	rw.Header().Set("Content-Type", "application/json")
+	rw.WriteHeader(code)
+	_ = json.NewEncoder(rw).Encode(v)
+}
+
+func (g *Server) apiStatus(rw http.ResponseWriter, r *http.Request) {
+	writeJSON(rw, http.StatusOK, g.statusSnapshot())
+}
+
+func (g *Server) apiBackends(rw http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		g.mu.Lock()
+		list := make([]BackendStatus, 0, len(g.backends))
+		for _, b := range g.backends {
+			list = append(list, BackendStatus{
+				Addr:       b.Addr(),
+				EngineType: b.EngineType(),
+				Sessions:   b.Load(),
+				Available:  b.Available(),
+			})
+		}
+		g.mu.Unlock()
+		writeJSON(rw, http.StatusOK, list)
+	case http.MethodPost:
+		var cfg BackendConfig
+		if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
+			writeJSON(rw, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		if err := g.AddBackend(cfg); err != nil {
+			writeJSON(rw, http.StatusConflict, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(rw, http.StatusCreated, cfg)
+	case http.MethodDelete:
+		addr := r.URL.Query().Get("addr")
+		if err := g.RemoveBackend(addr); err != nil {
+			writeJSON(rw, http.StatusNotFound, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(rw, http.StatusOK, map[string]string{"removed": addr})
+	default:
+		writeJSON(rw, http.StatusMethodNotAllowed, nil)
+	}
+}
+
+func (g *Server) apiPolicy(rw http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		p := g.CurrentPolicy()
+		writeJSON(rw, http.StatusOK, map[string]any{
+			"lifecycle":     p.Lifecycle,
+			"allocation":    p.Allocation,
+			"scheduler":     p.Scheduler,
+			"resume_window": p.ResumeWindow,
+			"queue_timeout": p.QueueTimeout,
+			"shell_path":    p.ShellPath,
+		})
+	case http.MethodPut:
+		var body struct {
+			Lifecycle    string `json:"lifecycle"`
+			Allocation   string `json:"allocation"`
+			Scheduler    string `json:"scheduler"`
+			ResumeWindow int64  `json:"resume_window"`
+			QueueTimeout int64  `json:"queue_timeout"`
+			ShellPath    string `json:"shell_path"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(rw, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		if err := g.SetPolicy(PolicyConfig{
+			Lifecycle:    body.Lifecycle,
+			Allocation:   body.Allocation,
+			Scheduler:    body.Scheduler,
+			ResumeWindow: body.ResumeWindow,
+			QueueTimeout: body.QueueTimeout,
+			ShellPath:    body.ShellPath,
+		}); err != nil {
+			writeJSON(rw, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		p := g.CurrentPolicy()
+		writeJSON(rw, http.StatusOK, map[string]any{
+			"lifecycle":     p.Lifecycle,
+			"allocation":    p.Allocation,
+			"scheduler":     p.Scheduler,
+			"resume_window": p.ResumeWindow,
+			"queue_timeout": p.QueueTimeout,
+			"shell_path":    p.ShellPath,
+		})
+	default:
+		writeJSON(rw, http.StatusMethodNotAllowed, nil)
+	}
+}
+
+// apiGuide returns what the client-onboarding page needs.
+func (g *Server) apiGuide(rw http.ResponseWriter, r *http.Request) {
+	scheme := "ws"
+	if r.TLS != nil {
+		scheme = "wss"
+	}
+	host := r.Host
+	writeJSON(rw, http.StatusOK, map[string]any{
+		"ws_url":   scheme + "://" + host + transport.DefaultWSPath,
+		"tcp_addr": g.Addr(),
+		"auth":     g.cfg.Token != "",
+		"shell_cmds": map[string]string{
+			"macos":   "./uci_shell --addr " + scheme + "://" + host + transport.DefaultWSPath,
+			"linux":   "./uci_shell --addr " + scheme + "://" + host + transport.DefaultWSPath,
+			"windows": "uci_shell.exe --addr " + scheme + "://" + host + transport.DefaultWSPath,
+		},
+		"version":      protocolVersion(),
+		"reservations": []string{"billing", "tenants"},
+	})
+}
+
+func (g *Server) apiBilling(rw http.ResponseWriter, r *http.Request) {
+	// Reserved for stage 7: usage is metered per session (see billing.go) but
+	// no tenant ledger or invoicing exists yet.
+	writeJSON(rw, http.StatusOK, map[string]any{
+		"enabled":  g.cfg.Billing.Enabled,
+		"metering": g.cfg.Billing.Metering,
+		"ledger":   nil, // reserved: per-tenant accounting
+		"plans":    nil, // reserved: pricing plans
+	})
+}
+
+func (g *Server) apiTenants(rw http.ResponseWriter, r *http.Request) {
+	// Reserved for stage 7: single-tenant today; the endpoint shape is fixed
+	// so the console can grow into it without breaking clients.
+	writeJSON(rw, http.StatusOK, map[string]any{
+		"enabled": false,
+		"tenants": []map[string]any{},
+		"quota":   nil, // reserved: per-tenant session/time quotas
+	})
+}
+
+// protocolVersion avoids an import cycle in this file's imports.
+func protocolVersion() string { return protocol.Version }
+
+var _ = time.Second

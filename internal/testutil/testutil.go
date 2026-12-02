@@ -224,3 +224,9 @@ func FreeAddr(t testing.TB) string {
 	_ = ln.Close()
 	return addr
 }
+
+// WaitAddr waits for fn to report a bound address and returns it.
+func WaitAddr(t testing.TB, fn func() string) string {
+	t.Helper()
+	return waitAddr(t, fn)
+}

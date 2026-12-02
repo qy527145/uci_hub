@@ -40,7 +40,7 @@ Shell 侧：重连后先 `RESUME(last_seq)`；未命中则 `REPLAY` 本地快照
 两种形态都实现了：
 
 - **直接拨号（默认）**：Gateway 把下游 Node 或 Gateway 当作 uci_net 对端，用与 Shell 相同的客户端逻辑（`internal/remote`）建立会话。上游不知道下游背后是真引擎还是另一层 Gateway。
-- **真实 Shell_g 进程**：配置 `[policy] shell_path = "/usr/local/bin/uci_hub"` 后，Gateway 为每个会话启动 `uci_hub shell --addr <backend>`，把它的 stdio 当普通 UCI 引擎管理。这是架构文档里"级联 = 把一个 Shell 插进 Gateway 的引擎位"的字面形态。
+- **真实 Shell_g 进程**：配置 `[policy] shell_path = "/usr/local/bin/uci_shell"` 后，Gateway 为每个会话启动 `uci_shell --addr <backend>`，把它的 stdio 当普通 UCI 引擎管理。这是架构文档里"级联 = 把一个 Shell 插进 Gateway 的引擎位"的字面形态。
 
 ## 5. 策略点（机制 vs 策略）
 
@@ -69,13 +69,17 @@ Shell 侧：重连后先 `RESUME(last_seq)`；未命中则 `REPLAY` 本地快照
 
 ### 单服务单端口
 
-Gateway 支持 `web_listen` 配置项（或 `--web-listen` 命令行参数），在指定端口同时提供：
+Gateway 默认只有一个端口（`0.0.0.0:11717`，可用 `--host/--port/--listen` 覆盖），同时提供：
 
 | 路径 | 功能 |
 |------|------|
 | `/` | React 管理界面（单文件，`//go:embed` 嵌入二进制） |
 | `/api/status` | JSON 状态接口：在线会话、后端列表、运行时长 |
-| `/ucinet` | WebSocket uci_net 接入（与 TCP 1717 语义完全一致） |
+| `/api/backends` | 后端增删查（GET/POST/DELETE），持久化到状态文件 |
+| `/api/policy` | 服务策略读取与热更新（GET/PUT） |
+| `/api/guide` | 客户端接入信息（WS 地址、命令、下载项） |
+| `/api/billing` `/api/tenants` | 计费 / 多租户预留接口（空实现，形态已固定） |
+| `/ucinet` | WebSocket uci_net 接入（与 TCP 11717 语义完全一致） |
 
 连接嗅探方式：Accept 后 Peek 第一个字节，`0x00` 走 TCP uci_net 直通，ASCII 字母走 HTTP（`net.Listener` 链路复用，不依赖 SNI 或 ALPN）。
 
@@ -85,19 +89,27 @@ Shell 自动识别地址前缀：`ws://` / `wss://` 使用 `internal/transport.W
 
 ### 独立 Shell 二进制
 
-新增 `cmd/uci_shell`：独立的 Shell 二进制，与 `uci_hub shell` 子命令功能完全相同，可单独部署到棋类 GUI 旁，不携带 node / gateway 代码。
+新增两个独立二进制，构建只产出 shell + gateway：
+
+- `cmd/uci_shell` — 棋类 GUI 旁的客户端，不携带 node / gateway 代码。
+- `cmd/uci_gateway` — 管理后台 + 单端口接入服务，默认 `--host 0.0.0.0 --port 11717`。
 
 ```sh
-go build -o bin/uci_shell ./cmd/uci_shell
-./bin/uci_shell --addr 127.0.0.1:1717
-./bin/uci_shell --addr ws://gateway.example.com:8080
+bun run build          # 自动识别本机平台，输出 bin/uci_shell 与 bin/uci_gateway
+bun run build:linux    # 交叉编译 linux/amd64
+bun run build:mac      # darwin/arm64
+bun run build:win      # windows/amd64
+bun run dev            # 构建 web + 启动 gateway，并起 Vite HMR（代理 /api /ucinet）
 ```
+
+管理后台是 React + Vite 单文件产物（`vite-plugin-singlefile` → `internal/gateway/webdist/index.html`，`//go:embed` 进二进制），用 bun 管理依赖。
 
 ### 路由表更新
 
 | 阶段 | 状态 | 验证 |
 |------|------|------|
-| 8 WS + Web UI + 独立 Shell | ✅ | 烟测：TCP shell / WS shell / `/api/status` / `/` 均通过；`go test -race ./...` 全绿 |
+| 8 WS + Web UI + 独立 Shell | ✅ | 烟测：TCP/WS shell 同一端口、`/api/*`、`/` 均通过；`go test -race ./...` 全绿 |
+| 9 管理后台 + bun 构建 | ✅ | 后端 CRUD、策略热更新、接入引导、计费/租户预留；`bun run build[:linux|:mac|:win]` 产出两 bin |
 
 
 - **控制消息用 JSON**：可读、调试友好；单条 `info` 量级下开销可忽略。若将来吞吐成为瓶颈，可换二进制编码而不动消息语义。
