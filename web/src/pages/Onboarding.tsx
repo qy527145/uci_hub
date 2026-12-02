@@ -161,12 +161,12 @@ export default function Onboarding() {
             在 GUI 的「添加引擎」里选择 uci_shell 可执行文件，命令行参数填写：
           </p>
           <Code>{cmd.replace(`${exe} `, '')}</Code>
-          <p style={{ fontSize: '0.72rem', color: 'var(--slate)', marginTop: 8 }}>
-            GUI 不支持参数时，可写一个 <code style={{ fontFamily: 'var(--mono)' }}>shell.toml</code>（{' '}
-            <code style={{ fontFamily: 'var(--mono)' }}>addr = "{wsURL}"</code>）并用{' '}
-            <code style={{ fontFamily: 'var(--mono)' }}>--config</code> 指定，或设置环境变量{' '}
-            <code style={{ fontFamily: 'var(--mono)' }}>UCI_HUB_ADDR</code>。
+          <p style={{ fontSize: '0.76rem', color: 'var(--ivory-dim)', marginTop: 10, marginBottom: 6 }}>
+            很多 GUI 添加引擎时不能传参数。先运行一次 init，把地址和令牌写入用户配置目录，之后直接选择{' '}
+            <code style={{ fontFamily: 'var(--mono)' }}>{os === 'windows' ? 'uci_shell.exe' : 'uci_shell'}</code> 即可，
+            启动时会自动读取：
           </p>
+          <Code>{guide?.init_cmd ?? `./uci_shell init --addr ${wsURL}`}</Code>
         </Step>
       </Card>
 

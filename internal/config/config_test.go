@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"uci_hub/internal/config"
+	"uci_hub/internal/shell"
 )
 
 func writeTemp(t *testing.T, name, body string) string {
@@ -131,5 +132,70 @@ func TestLoadInvalidDuration(t *testing.T) {
 	path := writeTemp(t, "shell.toml", `reconnect_window = "soon"`)
 	if _, err := config.LoadShell(path); err == nil {
 		t.Fatal("expected duration parse error")
+	}
+}
+
+func TestWriteShellConfigRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "nested", "shell.toml")
+	in := shell.DefaultConfig()
+	in.Addr = "ws://gw.example:11717"
+	in.Token = "tok"
+	in.ReconnectWindow = 45 * time.Second
+	if err := config.WriteShellConfig(path, in); err != nil {
+		t.Fatalf("WriteShellConfig: %v", err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat: %v", err)
+	}
+	if mode := info.Mode().Perm(); mode != 0o600 {
+		t.Fatalf("mode = %o, want 600", mode)
+	}
+	out, err := config.LoadShell(path)
+	if err != nil {
+		t.Fatalf("LoadShell: %v", err)
+	}
+	if out.Addr != in.Addr || out.Token != in.Token || out.ReconnectWindow != in.ReconnectWindow {
+		t.Fatalf("round trip mismatch: %+v", out)
+	}
+}
+
+func TestResolveShellConfig(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("UCI_HUB_CONFIG", "")
+
+	// Explicit path wins outright.
+	if got := config.ResolveShellConfig("/tmp/x.toml"); got != "/tmp/x.toml" {
+		t.Fatalf("explicit = %q", got)
+	}
+
+	// No file anywhere: empty.
+	if got := config.ResolveShellConfig(""); got != "" {
+		t.Fatalf("expected empty, got %q", got)
+	}
+
+	// $UCI_HUB_CONFIG is honoured.
+	t.Setenv("UCI_HUB_CONFIG", "/tmp/env.toml")
+	if got := config.ResolveShellConfig(""); got != "/tmp/env.toml" {
+		t.Fatalf("env = %q", got)
+	}
+	t.Setenv("UCI_HUB_CONFIG", "")
+
+	// A file at the default path is discovered.
+	def, err := config.DefaultShellConfigPath()
+	if err != nil {
+		t.Fatalf("DefaultShellConfigPath: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(def), 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(def, []byte(`addr = "127.0.0.1:11717"`+"\n"), 0o600); err != nil {
+		t.Fatalf("write default: %v", err)
+	}
+	if got := config.ResolveShellConfig(""); got != def {
+		t.Fatalf("default = %q, want %q", got, def)
 	}
 }

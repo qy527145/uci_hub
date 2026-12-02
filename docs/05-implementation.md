@@ -104,6 +104,19 @@ bun run dev            # 构建 web + 启动 gateway，并起 Vite HMR（代理 
 
 管理后台是 React + Vite 单文件产物（`vite-plugin-singlefile` → `internal/gateway/webdist/index.html`，`//go:embed` 进二进制），用 bun 管理依赖。
 
+### Shell 配置文件与 init
+
+棋类 GUI 添加引擎时通常不能传命令行参数，所以 shell 支持「一次 init，之后无参启动」：
+
+```sh
+uci_shell init --addr ws://gateway:11717 --token SECRET
+uci_shell            # 自动读取上面的配置
+```
+
+配置查找顺序：`--config` → `$UCI_HUB_CONFIG` → `<UserConfigDir>/uci_hub/shell.toml`
+（macOS `~/Library/Application Support`，Linux `~/.config`，Windows `%AppData%`）。
+`init` 以 0600 写入，重复执行时只覆盖传入的字段；命令行 `--addr` / `--token` 仍然优先，旧用法完全保留。
+
 ### 路由表更新
 
 | 阶段 | 状态 | 验证 |

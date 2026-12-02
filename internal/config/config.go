@@ -4,8 +4,10 @@
 package config
 
 import (
+	"bytes"
 	"fmt"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/BurntSushi/toml"
@@ -207,4 +209,65 @@ func parseDuration(s string) (time.Duration, error) {
 		return 0, fmt.Errorf("config: negative duration %q", s)
 	}
 	return d, nil
+}
+
+// DefaultShellConfigPath is where `uci_shell init` writes the config and where
+// a flag-less launch looks for it: <UserConfigDir>/uci_hub/shell.toml
+// (macOS: ~/Library/Application Support, Linux: ~/.config, Windows: %AppData%).
+func DefaultShellConfigPath() (string, error) {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return "", fmt.Errorf("config: locate user config dir: %w", err)
+	}
+	return filepath.Join(dir, "uci_hub", "shell.toml"), nil
+}
+
+// ResolveShellConfig picks which config file LoadShell should read:
+//  1. an explicit --config path,
+//  2. $UCI_HUB_CONFIG if set,
+//  3. the default per-user path, if it exists,
+//  4. "" (defaults only).
+func ResolveShellConfig(explicit string) string {
+	if explicit != "" {
+		return explicit
+	}
+	if env := os.Getenv("UCI_HUB_CONFIG"); env != "" {
+		return env
+	}
+	def, err := DefaultShellConfigPath()
+	if err != nil {
+		return ""
+	}
+	if _, err := os.Stat(def); err == nil {
+		return def
+	}
+	return ""
+}
+
+// WriteShellConfig writes cfg to path as TOML (0600 — it may hold a token),
+// creating parent directories as needed.
+func WriteShellConfig(path string, cfg shell.Config) error {
+	if path == "" {
+		return fmt.Errorf("config: empty shell config path")
+	}
+	var buf bytes.Buffer
+	enc := toml.NewEncoder(&buf)
+	if err := enc.Encode(shellFile{
+		Addr:            cfg.Addr,
+		Token:           cfg.Token,
+		ReconnectWindow: cfg.ReconnectWindow.String(),
+		PingInterval:    cfg.PingInterval.String(),
+		IdleTimeout:     cfg.IdleTimeout.String(),
+	}); err != nil {
+		return fmt.Errorf("config: encode shell config: %w", err)
+	}
+	if dir := filepath.Dir(path); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return fmt.Errorf("config: create %s: %w", dir, err)
+		}
+	}
+	if err := os.WriteFile(path, buf.Bytes(), 0o600); err != nil {
+		return fmt.Errorf("config: write %s: %w", path, err)
+	}
+	return nil
 }

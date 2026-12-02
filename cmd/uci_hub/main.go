@@ -70,7 +70,7 @@ func runShell(ctx context.Context, args []string, log *slog.Logger) {
 	token := fs.String("token", "", "bearer token")
 	_ = fs.Parse(args)
 
-	cfg, err := config.LoadShell(*configPath)
+	cfg, err := config.LoadShell(config.ResolveShellConfig(*configPath))
 	if err != nil {
 		fatal(log, err)
 	}
@@ -79,6 +79,12 @@ func runShell(ctx context.Context, args []string, log *slog.Logger) {
 	}
 	if *token != "" {
 		cfg.Token = *token
+	}
+	if cfg.Addr == "" {
+		fmt.Fprintln(os.Stderr, "uci_hub shell: no server address configured")
+		fmt.Fprintln(os.Stderr, "  run: uci_shell init --addr ws://gateway:11717 [--token TOKEN]")
+		fmt.Fprintln(os.Stderr, "  or:  uci_hub shell --addr HOST:PORT")
+		os.Exit(2)
 	}
 	if err := shell.Run(ctx, cfg, os.Stdin, os.Stdout, os.Stderr); err != nil && ctx.Err() == nil {
 		fatal(log, err)

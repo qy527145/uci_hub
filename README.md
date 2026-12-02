@@ -55,6 +55,10 @@ cp examples/gateway.toml gateway.toml
 ./bin/uci_shell --addr ws://127.0.0.1:11717
 ./bin/uci_shell --addr 127.0.0.1:11717         # 纯 TCP 也可
 
+# GUI 通常不能传参数：先 init 写入用户配置，之后直接加载二进制即可
+./bin/uci_shell init --addr ws://127.0.0.1:11717 [--token TOKEN]
+./bin/uci_shell                                # 自动读取 init 的配置
+
 # 或者用管道驱动
 printf 'uci\nisready\ngo depth 20\nquit\n' | ./bin/uci_shell --addr 127.0.0.1:11717
 ```

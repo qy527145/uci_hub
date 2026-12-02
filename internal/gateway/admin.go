@@ -299,6 +299,7 @@ func (g *Server) apiGuide(rw http.ResponseWriter, r *http.Request) {
 			"linux":   "./uci_shell --addr " + wsURL,
 			"windows": "uci_shell.exe --addr " + wsURL,
 		},
+		"init_cmd":     "./uci_shell init --addr " + wsURL,
 		"version":      protocolVersion(),
 		"downloads":    listDownloads(),
 		"reservations": []string{"billing", "tenants"},

@@ -44,6 +44,7 @@ export interface Guide {
   auth: boolean
   shell_cmds: Record<string, string>
   version: string
+  init_cmd?: string
   downloads?: string[]
 }
 
