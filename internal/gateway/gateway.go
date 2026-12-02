@@ -37,12 +37,13 @@ func DefaultConfig() Config {
 	return Config{
 		Listen: "0.0.0.0:11717",
 		Policy: PolicyConfig{
-			Lifecycle:    "on_demand",
-			Allocation:   "exclusive",
-			Scheduler:    "least_load",
-			ResumeWindow: 60,
-			QueueTimeout: 30,
-			MaxHops:      1,
+			Lifecycle:      "on_demand",
+			Allocation:     "exclusive",
+			Scheduler:      "least_load",
+			ResumeWindow:   60,
+			QueueTimeout:   30,
+			MaxHops:        1,
+			HealthInterval: 15,
 		},
 		Billing: BillingConfig{Metering: "duration"},
 	}
@@ -70,6 +71,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Policy.MaxHops <= 0 {
 		c.Policy.MaxHops = 1
+	}
+	if c.Policy.HealthInterval <= 0 {
+		c.Policy.HealthInterval = 15
 	}
 	if err := c.Engine.normalize(); err != nil {
 		return err
@@ -155,7 +159,7 @@ func NewWithState(cfg Config, log *slog.Logger, statePath string) (*Server, erro
 		closeCh:   make(chan struct{}),
 	}
 	for _, bc := range cfg.Backends {
-		g.backends = append(g.backends, &Backend{cfg: bc})
+		g.backends = append(g.backends, newBackend(bc))
 	}
 	g.rebuildLocal()
 	if statePath != "" {
@@ -191,14 +195,12 @@ func (g *Server) rebuildLocalLocked(cfg EngineConfig) {
 	if !cfg.Enabled() {
 		return
 	}
-	b := &Backend{
-		cfg: BackendConfig{
-			Addr:        "local",
-			EngineType:  cfg.Type,
-			MaxSessions: cfg.MaxSessions,
-		},
-		local: true,
-	}
+	b := newBackend(BackendConfig{
+		Addr:        "local",
+		EngineType:  cfg.Type,
+		MaxSessions: cfg.MaxSessions,
+	})
+	b.local = true
 	g.local = b
 	g.backends = append(g.backends, b)
 }
@@ -315,7 +317,7 @@ func (g *Server) handleConn(ctx context.Context, conn transport.Conn) {
 		_ = conn.WriteMessage(protocol.MustJSON(protocol.TypeAuthOK, protocol.AuthResult{OK: true}))
 	}
 
-	cur := newSession(g, sessionID, conn, hello.EngineType, hello.Hops)
+	cur := newSession(g, sessionID, conn, hello.EngineType, hello.Hops, hello.Client == "probe")
 	defer func() {
 		if cur != nil {
 			cur.detach(conn)

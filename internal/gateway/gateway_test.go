@@ -2,6 +2,8 @@ package gateway_test
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -297,5 +299,151 @@ func TestGatewayRejectsHopLimit(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "hop limit") {
 		t.Fatalf("err = %v, want hop limit rejection", err)
+	}
+}
+
+// startGatewayServer starts a Gateway at a chosen address and returns the
+// server handle so tests can call ProbeAll / ProbeBackendNow directly.
+func startGatewayServer(t *testing.T, cfg gateway.Config) (*gateway.Server, string, func()) {
+	t.Helper()
+	srv, err := gateway.New(cfg, testutil.DiscardLog())
+	if err != nil {
+		t.Fatalf("new gateway: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		_ = srv.ListenAndServe(ctx)
+		close(done)
+	}()
+	addr := testutil.WaitAddr(t, srv.Addr)
+	return srv, addr, func() {
+		cancel()
+		_ = srv.Close()
+		<-done
+	}
+}
+
+func backendList(t *testing.T, base string) []gateway.BackendStatus {
+	t.Helper()
+	res, err := http.Get(base + "/api/backends")
+	if err != nil {
+		t.Fatalf("get backends: %v", err)
+	}
+	defer res.Body.Close()
+	var list []gateway.BackendStatus
+	if err := json.NewDecoder(res.Body).Decode(&list); err != nil {
+		t.Fatalf("decode backends: %v", err)
+	}
+	return list
+}
+
+func findBackend(list []gateway.BackendStatus, addr string) (gateway.BackendStatus, bool) {
+	for _, b := range list {
+		if b.Addr == addr {
+			return b, true
+		}
+	}
+	return gateway.BackendStatus{}, false
+}
+
+func TestGatewayProbesBackends(t *testing.T) {
+	listen := testutil.FreeAddr(t)
+	enginePath := testutil.FakeEngine(t)
+
+	cfgA := gateway.DefaultConfig()
+	cfgA.Listen = listen
+	cfgA.Engine = gateway.EngineConfig{Path: enginePath, Type: "fakefish", MaxSessions: 8, ReadyTimeout: 5 * time.Second}
+	_, gwA, stopA := startGatewayServer(t, cfgA)
+
+	cfgB := gatewayCfg(gateway.BackendConfig{Addr: gwA, EngineType: "fakefish"})
+	cfgB.Listen = "127.0.0.1:0"
+	cfgB.Policy.HealthInterval = 1
+	srvB, gwB, stopB := startGatewayServer(t, cfgB)
+	defer stopB()
+	defer stopA()
+
+	base := "http://" + gwB
+	if !testutil.WaitFor(t, 5*time.Second, func() bool {
+		b, ok := findBackend(backendList(t, base), gwA)
+		return ok && b.Healthy && b.LastProbe != ""
+	}) {
+		t.Fatalf("backend was not probed: %+v", backendList(t, base))
+	}
+
+	// Three consecutive failures mark the backend down.
+	stopA()
+	ctx := context.Background()
+	for i := 0; i < 3; i++ {
+		_ = srvB.ProbeBackendNow(ctx, gwA)
+	}
+	b, ok := findBackend(backendList(t, base), gwA)
+	if !ok || b.Healthy {
+		t.Fatalf("backend should be unhealthy after 3 failed probes: %+v", b)
+	}
+
+	// A fresh gateway on the same address brings it back with one probe.
+	cfgA2 := gateway.DefaultConfig()
+	cfgA2.Listen = listen
+	cfgA2.Engine = cfgA.Engine
+	_, gwA2, stopA2 := startGatewayServer(t, cfgA2)
+	defer stopA2()
+	if gwA2 != gwA {
+		t.Fatalf("replacement bound %s, want %s", gwA2, gwA)
+	}
+	if err := srvB.ProbeBackendNow(ctx, gwA); err != nil {
+		t.Fatalf("probe after recovery: %v", err)
+	}
+	b, _ = findBackend(backendList(t, base), gwA)
+	if !b.Healthy || b.LastError != "" {
+		t.Fatalf("backend should be healthy again: %+v", b)
+	}
+}
+
+func TestGatewayRegistrationServesCompute(t *testing.T) {
+	pidFile := filepath.Join(t.TempDir(), "pids")
+
+	cfgA := gateway.DefaultConfig()
+	cfgA.Listen = "127.0.0.1:0"
+	cfgA.Policy.HealthInterval = 1
+	srvA, gwA, stopA := startGatewayServer(t, cfgA)
+	defer stopA()
+	_ = srvA
+
+	cfgB := gateway.DefaultConfig()
+	cfgB.Listen = "127.0.0.1:0"
+	cfgB.Engine = gateway.EngineConfig{
+		Path:         testutil.FakeEngine(t),
+		Type:         "fakefish",
+		MaxSessions:  4,
+		Env:          []string{"FAKE_ENGINE_PIDFILE=" + pidFile},
+		ReadyTimeout: 5 * time.Second,
+	}
+	cfgB.Upstream = gateway.UpstreamConfig{URL: "ws://" + gwA, Interval: 200 * time.Millisecond}
+	_, gwB, stopB := startGatewayServer(t, cfgB)
+	defer stopB()
+
+	base := "http://" + gwA
+	if !testutil.WaitFor(t, 10*time.Second, func() bool {
+		b, ok := findBackend(backendList(t, base), gwB)
+		return ok && b.Dynamic
+	}) {
+		t.Fatalf("registered compute did not appear: %+v", backendList(t, base))
+	}
+
+	// A session routed through the upstream must reach the registrant's engine.
+	c := dial(t, gwA)
+	c.Send("position startpos moves e2e4")
+	c.Send("go depth 1")
+	if _, ok := testutil.WaitLine(c.Lines(), 5*time.Second, func(s string) bool {
+		return strings.Contains(s, "info string state position startpos moves e2e4")
+	}); !ok {
+		t.Fatal("session did not reach the registered engine")
+	}
+	if _, ok := testutil.WaitLine(c.Lines(), 5*time.Second, uci.IsBestMove); !ok {
+		t.Fatal("no bestmove from registered compute")
+	}
+	if n := testutil.CountLines(pidFile); n != 1 {
+		t.Fatalf("registered engine count = %d, want 1", n)
 	}
 }

@@ -5,7 +5,7 @@ import "testing"
 func mkBackends(addrs ...string) []*Backend {
 	out := make([]*Backend, 0, len(addrs))
 	for _, a := range addrs {
-		out = append(out, &Backend{cfg: BackendConfig{Addr: a, EngineType: "fakefish", Weight: 1}})
+		out = append(out, newBackend(BackendConfig{Addr: a, EngineType: "fakefish", Weight: 1}))
 	}
 	return out
 }

@@ -6,9 +6,10 @@ import Overview from './pages/Overview'
 import Backends from './pages/Backends'
 import Policies from './pages/Policies'
 import Onboarding from './pages/Onboarding'
+import ServerOnboarding from './pages/ServerOnboarding'
 import { Billing, Tenants } from './pages/Reserved'
 
-type Page = 'overview' | 'backends' | 'policies' | 'onboarding' | 'billing' | 'tenants'
+type Page = 'overview' | 'backends' | 'policies' | 'onboarding' | 'server' | 'billing' | 'tenants'
 
 const nav: { group: string; items: { id: Page; label: string; glyph: string }[] }[] = [
   {
@@ -21,7 +22,10 @@ const nav: { group: string; items: { id: Page; label: string; glyph: string }[] 
   },
   {
     group: '接入',
-    items: [{ id: 'onboarding', label: '客户端引导', glyph: '♘' }],
+    items: [
+      { id: 'onboarding', label: '客户端引导', glyph: '♘' },
+      { id: 'server', label: '服务端接入', glyph: '♜' },
+    ],
   },
   {
     group: '商业化（预留）',
@@ -189,6 +193,7 @@ export default function App() {
           {page === 'backends' && <Backends />}
           {page === 'policies' && <Policies />}
           {page === 'onboarding' && <Onboarding />}
+          {page === 'server' && <ServerOnboarding />}
           {page === 'billing' && <Billing />}
           {page === 'tenants' && <Tenants />}
         </div>

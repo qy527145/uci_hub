@@ -22,7 +22,7 @@
 
 传输只剩 WebSocket，`uci_net` 每条 WS 二进制帧承载一个 JSON 信封，不再有长度前缀分帧。地址可省略协议前缀，`HOST:PORT` 按 `ws://HOST:PORT` 处理。
 
-已落地：WS 传输、单端口（控制台 + 管理 API + `/ucinet`）、握手透传、会话状态快照（`setoption` / `ucinewgame` / `position`）、保留窗口 + `seq` 补发、`RESUME` / `REPLAY` 恢复、后端故障切换重放、四种调度器、on-demand / pool 生命周期、独占/排队分配、本地引擎（每会话一个进程）、上游注册 + 租约淘汰、跳数上限、Gateway 侧计量、token 鉴权、引擎崩溃自动重建、级联。
+已落地：WS 传输、单端口（控制台 + 管理 API + `/ucinet`）、握手透传、会话状态快照（`setoption` / `ucinewgame` / `position`）、保留窗口 + `seq` 补发、`RESUME` / `REPLAY` 恢复、后端故障切换重放、四种调度器、on-demand / pool 生命周期、独占/排队分配、本地引擎（每会话一个进程）、上游注册 + 租约淘汰 + **主动探活**、跳数上限、服务端接入引导、Gateway 侧计量、token 鉴权、引擎崩溃自动重建、级联。
 
 ## 构建
 

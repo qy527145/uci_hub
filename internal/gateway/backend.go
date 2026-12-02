@@ -32,6 +32,10 @@ type PolicyConfig struct {
 	// makes loops a configuration accident rather than a typo, so the limit
 	// is enforced on HELLO rather than trusted to the operator.
 	MaxHops int `json:"max_hops,omitempty"`
+	// HealthInterval is how often idle remote backends are probed, in
+	// seconds. Probes are handshakes only: they never spawn an engine and
+	// never consume a session slot.
+	HealthInterval int64 `json:"health_interval,omitempty"`
 	// ShellPath, when set, makes the Gateway realize the documented
 	// "backend = a group of Shell_g" shape literally: instead of dialing
 	// uci_net directly, it spawns this binary as `shell --addr <backend>`
@@ -64,6 +68,10 @@ type Registration struct {
 	Capacity   int    `json:"capacity,omitempty"`
 	Version    string `json:"version,omitempty"`
 	TTLSeconds int    `json:"ttl_seconds,omitempty"`
+	// Token is what the upstream must present when it dials this node. The
+	// registrant sends its own serving token; without it an upstream with a
+	// token could never open a session on a registrant that also has one.
+	Token string `json:"token,omitempty"`
 }
 
 // Backend is the Gateway's view of one compute source: a local engine process
@@ -83,6 +91,23 @@ type Backend struct {
 
 	mu       sync.Mutex
 	sessions int
+
+	// Health: a lease proves a peer still announces itself, not that it can
+	// actually serve. Probes fill that gap. Unknown counts as healthy until
+	// three consecutive probes fail.
+	healthy            bool
+	failures           int
+	lastProbe          time.Time
+	lastError          string
+	reportedCapacity   int
+	reportedEngineType string
+}
+
+// newBackend wraps a config with optimistic health: a backend that has never
+// been probed is assumed usable, since a transient probe failure must not take
+// the whole pool out.
+func newBackend(cfg BackendConfig) *Backend {
+	return &Backend{cfg: cfg, healthy: true}
 }
 
 // Local reports whether this backend spawns engines in-process.
@@ -116,7 +141,78 @@ func (b *Backend) Load() int {
 func (b *Backend) Available() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.cfg.MaxSessions <= 0 || b.sessions < b.cfg.MaxSessions
+	return b.availableLocked()
+}
+
+func (b *Backend) availableLocked() bool {
+	if b.cfg.MaxSessions > 0 && b.sessions >= b.cfg.MaxSessions {
+		return false
+	}
+	return b.local || b.healthy
+}
+
+// Healthy reports the last probe result (local backends are always healthy).
+func (b *Backend) Healthy() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.local || b.healthy
+}
+
+// HealthState returns a snapshot for the admin API.
+func (b *Backend) HealthState() (healthy bool, lastProbe time.Time, lastError string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.local || b.healthy, b.lastProbe, b.lastError
+}
+
+// NeedsProbe reports whether the backend is due for another probe.
+func (b *Backend) NeedsProbe(interval time.Duration) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.local {
+		return false
+	}
+	return b.lastProbe.IsZero() || time.Since(b.lastProbe) >= interval
+}
+
+// MarkProbe records one probe result. Three consecutive failures mark the
+// backend unhealthy; one success restores it immediately.
+func (b *Backend) MarkProbe(ok bool, err error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.lastProbe = time.Now()
+	if ok {
+		b.healthy = true
+		b.failures = 0
+		b.lastError = ""
+		return
+	}
+	b.failures++
+	b.lastError = ""
+	if err != nil {
+		b.lastError = err.Error()
+	}
+	if b.failures >= 3 {
+		b.healthy = false
+	}
+}
+
+// SetAdvertised records what the peer claims in WELCOME. It never overrides
+// the operator's max_sessions; it is informational.
+func (b *Backend) SetAdvertised(capacity int, engineType string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.reportedCapacity = capacity
+	if engineType != "" {
+		b.reportedEngineType = engineType
+	}
+}
+
+// Advertised returns the peer-reported capacity and engine type.
+func (b *Backend) Advertised() (capacity int, engineType string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.reportedCapacity, b.reportedEngineType
 }
 
 // TryAcquire reserves a session slot.

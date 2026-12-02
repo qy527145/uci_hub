@@ -40,7 +40,7 @@ func (g *Server) loadState(path string) {
 			if bc.Addr == "" || bc.Addr == "local" {
 				continue
 			}
-			remotes = append(remotes, &Backend{cfg: bc})
+			remotes = append(remotes, newBackend(bc))
 		}
 		g.mu.Lock()
 		g.backends = remotes
@@ -142,7 +142,7 @@ func (g *Server) AddBackend(cfg BackendConfig) error {
 		}
 	}
 	if !removed {
-		g.backends = append(g.backends, &Backend{cfg: cfg})
+		g.backends = append(g.backends, newBackend(cfg))
 	}
 	g.mu.Unlock()
 	g.saveState()
@@ -216,6 +216,9 @@ func (g *Server) SetPolicy(p PolicyConfig) error {
 	if p.MaxHops > 0 {
 		g.cfg.Policy.MaxHops = p.MaxHops
 	}
+	if p.HealthInterval > 0 {
+		g.cfg.Policy.HealthInterval = p.HealthInterval
+	}
 	g.mu.Unlock()
 	if p.Scheduler != "" {
 		if sched, err := NewScheduler(p.Scheduler); err == nil {
@@ -250,7 +253,9 @@ func (g *Server) registerAdminRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/engine", wrap(g.apiEngine))
 	mux.HandleFunc("/api/policy", wrap(g.apiPolicy))
 	mux.HandleFunc("/api/guide", wrap(g.apiGuide))
+	mux.HandleFunc("/api/server-guide", wrap(g.apiServerGuide))
 	mux.HandleFunc("/api/register", wrap(g.apiRegister))
+	mux.HandleFunc("/api/backends/probe", wrap(g.apiProbeBackend))
 	mux.HandleFunc("/api/billing", wrap(g.apiBilling))
 	mux.HandleFunc("/api/tenants", wrap(g.apiTenants))
 }
@@ -300,14 +305,21 @@ func (g *Server) apiBackends(rw http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()
 		list := make([]BackendStatus, 0, len(g.backends))
 		for _, b := range g.backends {
-			list = append(list, BackendStatus{
+			healthy, lastProbe, lastErr := b.HealthState()
+			entry := BackendStatus{
 				Addr:       b.Addr(),
 				EngineType: b.EngineType(),
 				Sessions:   b.Load(),
 				Available:  b.Available(),
 				Local:      b.Local(),
 				Dynamic:    b.Dynamic(),
-			})
+				Healthy:    healthy,
+				LastError:  lastErr,
+			}
+			if !lastProbe.IsZero() {
+				entry.LastProbe = time.Since(lastProbe).Truncate(time.Second).String()
+			}
+			list = append(list, entry)
 		}
 		g.mu.Unlock()
 		writeJSON(rw, http.StatusOK, list)
@@ -339,45 +351,53 @@ func (g *Server) apiPolicy(rw http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		p := g.CurrentPolicy()
 		writeJSON(rw, http.StatusOK, map[string]any{
-			"lifecycle":     p.Lifecycle,
-			"allocation":    p.Allocation,
-			"scheduler":     p.Scheduler,
-			"resume_window": p.ResumeWindow,
-			"queue_timeout": p.QueueTimeout,
-			"shell_path":    p.ShellPath,
+			"lifecycle":       p.Lifecycle,
+			"allocation":      p.Allocation,
+			"scheduler":       p.Scheduler,
+			"resume_window":   p.ResumeWindow,
+			"queue_timeout":   p.QueueTimeout,
+			"max_hops":        p.MaxHops,
+			"health_interval": p.HealthInterval,
+			"shell_path":      p.ShellPath,
 		})
 	case http.MethodPut:
 		var body struct {
-			Lifecycle    string `json:"lifecycle"`
-			Allocation   string `json:"allocation"`
-			Scheduler    string `json:"scheduler"`
-			ResumeWindow int64  `json:"resume_window"`
-			QueueTimeout int64  `json:"queue_timeout"`
-			ShellPath    string `json:"shell_path"`
+			Lifecycle      string `json:"lifecycle"`
+			Allocation     string `json:"allocation"`
+			Scheduler      string `json:"scheduler"`
+			ResumeWindow   int64  `json:"resume_window"`
+			QueueTimeout   int64  `json:"queue_timeout"`
+			MaxHops        int    `json:"max_hops"`
+			HealthInterval int64  `json:"health_interval"`
+			ShellPath      string `json:"shell_path"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			writeJSON(rw, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
 		if err := g.SetPolicy(PolicyConfig{
-			Lifecycle:    body.Lifecycle,
-			Allocation:   body.Allocation,
-			Scheduler:    body.Scheduler,
-			ResumeWindow: body.ResumeWindow,
-			QueueTimeout: body.QueueTimeout,
-			ShellPath:    body.ShellPath,
+			Lifecycle:      body.Lifecycle,
+			Allocation:     body.Allocation,
+			Scheduler:      body.Scheduler,
+			ResumeWindow:   body.ResumeWindow,
+			QueueTimeout:   body.QueueTimeout,
+			MaxHops:        body.MaxHops,
+			HealthInterval: body.HealthInterval,
+			ShellPath:      body.ShellPath,
 		}); err != nil {
 			writeJSON(rw, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
 		p := g.CurrentPolicy()
 		writeJSON(rw, http.StatusOK, map[string]any{
-			"lifecycle":     p.Lifecycle,
-			"allocation":    p.Allocation,
-			"scheduler":     p.Scheduler,
-			"resume_window": p.ResumeWindow,
-			"queue_timeout": p.QueueTimeout,
-			"shell_path":    p.ShellPath,
+			"lifecycle":       p.Lifecycle,
+			"allocation":      p.Allocation,
+			"scheduler":       p.Scheduler,
+			"resume_window":   p.ResumeWindow,
+			"queue_timeout":   p.QueueTimeout,
+			"max_hops":        p.MaxHops,
+			"health_interval": p.HealthInterval,
+			"shell_path":      p.ShellPath,
 		})
 	default:
 		writeJSON(rw, http.StatusMethodNotAllowed, nil)
@@ -405,14 +425,82 @@ func (g *Server) apiGuide(rw http.ResponseWriter, r *http.Request) {
 		},
 		"init_cmd":     "./uci_shell init --addr " + wsURL,
 		"version":      protocolVersion(),
-		"downloads":    listDownloads(),
+		"downloads":    listDownloads("uci_shell"),
 		"reservations": []string{"billing", "tenants"},
 	})
 }
 
-// listDownloads enumerates client binaries available under the downloads
-// directory so the onboarding page only offers what actually exists.
-func listDownloads() []string {
+// apiServerGuide returns everything needed to attach another machine to this
+// Gateway as compute. The page it feeds is the server-side counterpart of the
+// client onboarding page.
+func (g *Server) apiServerGuide(rw http.ResponseWriter, r *http.Request) {
+	wsScheme, httpScheme := "ws", "http"
+	if r.TLS != nil {
+		wsScheme, httpScheme = "wss", "https"
+	}
+	host := r.Host
+	wsURL := wsScheme + "://" + host
+	registerURL := httpScheme + "://" + host + "/api/register"
+	token := g.cfg.Token
+	tokenFlag := ""
+	tokenHeader := ""
+	tokenLine := ""
+	if token != "" {
+		tokenFlag = " --upstream-token " + token
+		tokenHeader = "\n  -H 'Authorization: Bearer " + token + "' \\"
+		tokenLine = "token = \"" + token + "\"\n"
+	}
+
+	initCmd := "./uci_gateway init --upstream " + wsURL +
+		" --engine-path ENGINE_PATH --engine-type pikafish" + tokenFlag
+	configTOML := "[engine]\npath = \"ENGINE_PATH\"\ntype = \"pikafish\"\nmax_sessions = 4\n\n" +
+		"[upstream]\nurl = \"" + wsURL + "\"\n" + tokenLine
+	curlCmd := "curl -fsS -X POST " + registerURL + " \\\n" +
+		"  -H 'Content-Type: application/json'" + tokenHeader + " \\\n" +
+		"  -d '{\"addr\":\"COMPUTE_HOST:11717\",\"engine_type\":\"pikafish\",\"capacity\":4,\"ttl_seconds\":60}'"
+	installCmd := "GATEWAY_BIN=./uci_gateway ENGINE_PATH=/opt/pikafish ENGINE_NAME=pikafish" +
+		" UPSTREAM_URL=" + wsURL
+	if token != "" {
+		installCmd += " UPSTREAM_TOKEN=" + token
+	}
+	installCmd += " sh scripts/install-gateway.sh"
+
+	writeJSON(rw, http.StatusOK, map[string]any{
+		"ws_url":       wsURL,
+		"register_url": registerURL,
+		"auth":         token != "",
+		"init_cmd":     initCmd,
+		"run_cmd":      "./uci_gateway",
+		"config_toml":  configTOML,
+		"curl_cmd":     curlCmd,
+		"install_cmd":  installCmd,
+		"health_sec":   g.CurrentPolicy().HealthInterval,
+		"version":      protocolVersion(),
+		"downloads":    listDownloads("uci_gateway"),
+	})
+}
+
+// apiProbeBackend runs one explicit health probe and reports the result.
+func (g *Server) apiProbeBackend(rw http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(rw, http.StatusMethodNotAllowed, nil)
+		return
+	}
+	addr := r.URL.Query().Get("addr")
+	if addr == "" {
+		writeJSON(rw, http.StatusBadRequest, map[string]string{"error": "addr is required"})
+		return
+	}
+	if err := g.ProbeBackendNow(r.Context(), addr); err != nil {
+		writeJSON(rw, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(rw, http.StatusOK, map[string]string{"probed": addr})
+}
+
+// listDownloads enumerates binaries available under the downloads directory so
+// onboarding pages only offer what actually exists.
+func listDownloads(prefixes ...string) []string {
 	dir := os.Getenv("UCI_HUB_DOWNLOADS")
 	if dir == "" {
 		dir = "downloads"
@@ -423,10 +511,15 @@ func listDownloads() []string {
 	}
 	out := make([]string, 0, len(entries))
 	for _, e := range entries {
-		if e.IsDir() || !strings.HasPrefix(e.Name(), "uci_shell") {
+		if e.IsDir() {
 			continue
 		}
-		out = append(out, e.Name())
+		for _, prefix := range prefixes {
+			if strings.HasPrefix(e.Name(), prefix) {
+				out = append(out, e.Name())
+				break
+			}
+		}
 	}
 	return out
 }

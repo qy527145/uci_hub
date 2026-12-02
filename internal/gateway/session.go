@@ -25,6 +25,9 @@ type Session struct {
 	gateway  *Server
 	engineTy string
 	hops     int
+	// probe marks a health-check handshake. Probe sessions never bind a
+	// backend and never write a billing record.
+	probe bool
 
 	mu       sync.Mutex
 	upstream transport.Conn
@@ -43,13 +46,14 @@ type Session struct {
 	openMu sync.Mutex
 }
 
-func newSession(g *Server, id string, conn transport.Conn, engineType string, hops int) *Session {
+func newSession(g *Server, id string, conn transport.Conn, engineType string, hops int, probe bool) *Session {
 	now := time.Now()
 	return &Session{
 		id:       id,
 		gateway:  g,
 		engineTy: engineType,
 		hops:     hops,
+		probe:    probe,
 		upstream: conn,
 		tracker:  session.NewTracker(),
 		usage:    sessionUsage{createdAt: now, lastActive: now},
@@ -314,6 +318,8 @@ func (s *Session) close(reason string) {
 		_ = up.Close()
 	}
 	s.gateway.remove(s)
-	s.gateway.billing.record(usage)
+	if !s.probe {
+		s.gateway.billing.record(usage)
+	}
 	s.gateway.log.Debug("gateway: session closed", "session", s.id, "reason", reason)
 }

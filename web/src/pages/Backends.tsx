@@ -81,6 +81,17 @@ export default function Backends() {
     }
   }
 
+  const probe = async (addr: string) => {
+    try {
+      await api.backends.probe(addr)
+      toast.show('探活成功：' + addr)
+      load()
+    } catch (e) {
+      toast.show(e instanceof Error ? e.message : '探活失败', 'clay')
+      load()
+    }
+  }
+
   const openEngine = () => {
     setEngineForm({ ...emptyEngine, ...engine })
     setEngineOpen(true)
@@ -141,9 +152,9 @@ export default function Backends() {
         subtitle="下游 Gateway，或通过注册自动加入的算力节点。修改立即生效并持久化。"
         actions={<Button variant="primary" onClick={() => setOpen(true)}>+ 添加后端</Button>}
       >
-        <Table headers={['地址', '来源', '引擎类型', '容量', '状态', '操作']}>
+        <Table headers={['地址', '来源', '引擎类型', '容量', '健康', '状态', '操作']}>
           {list.length === 0 ? (
-            <EmptyRow colSpan={6} text="尚无后端 — 配置本地引擎，或添加另一台 Gateway" />
+            <EmptyRow colSpan={7} text="尚无后端 — 配置本地引擎，或添加另一台 Gateway" />
           ) : (
             list.map((b) => (
               <tr key={b.addr}>
@@ -161,11 +172,33 @@ export default function Backends() {
                 <Td>
                   <CapacityGrid used={b.sessions} />
                 </Td>
+                <Td>
+                  {b.healthy === false ? (
+                    <Badge tone="clay" >异常</Badge>
+                  ) : b.local ? (
+                    <Badge tone="baize">本地</Badge>
+                  ) : (
+                    <Badge tone="baize">正常</Badge>
+                  )}
+                  {b.last_probe && (
+                    <span style={{ marginLeft: 6, fontSize: '0.68rem', color: 'var(--slate)' }}>{b.last_probe} 前</span>
+                  )}
+                  {b.last_error && (
+                    <div style={{ fontSize: '0.66rem', color: 'var(--clay)', marginTop: 4, maxWidth: 220, wordBreak: 'break-all' }}>
+                      {b.last_error}
+                    </div>
+                  )}
+                </Td>
                 <Td>{b.available ? <Badge tone="baize">可用</Badge> : <Badge tone="clay">满载</Badge>}</Td>
                 <Td>
-                  <Button variant="danger" disabled={b.local} onClick={() => remove(b.addr)}>
-                    移除
-                  </Button>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <Button disabled={b.local} onClick={() => probe(b.addr)}>
+                      探活
+                    </Button>
+                    <Button variant="danger" disabled={b.local} onClick={() => remove(b.addr)}>
+                      移除
+                    </Button>
+                  </div>
                 </Td>
               </tr>
             ))

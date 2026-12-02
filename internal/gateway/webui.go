@@ -38,6 +38,7 @@ func (g *Server) Serve(ctx context.Context) error {
 	}()
 	go g.registrationLoop(ctx)
 	go g.sweepLoop(ctx)
+	go g.healthLoop(ctx)
 
 	g.mu.Lock()
 	engine := g.engine
@@ -164,6 +165,9 @@ type BackendStatus struct {
 	Available  bool   `json:"available"`
 	Local      bool   `json:"local,omitempty"`
 	Dynamic    bool   `json:"dynamic,omitempty"`
+	Healthy    bool   `json:"healthy"`
+	LastProbe  string `json:"last_probe,omitempty"`
+	LastError  string `json:"last_error,omitempty"`
 }
 
 func (g *Server) statusSnapshot() StatusSnapshot {
@@ -194,14 +198,21 @@ func (g *Server) statusSnapshot() StatusSnapshot {
 		s.mu.Unlock()
 	}
 	for _, b := range backends {
-		snap.Backends = append(snap.Backends, BackendStatus{
+		healthy, lastProbe, lastErr := b.HealthState()
+		entry := BackendStatus{
 			Addr:       b.Addr(),
 			EngineType: b.EngineType(),
 			Sessions:   b.Load(),
 			Available:  b.Available(),
 			Local:      b.Local(),
 			Dynamic:    b.Dynamic(),
-		})
+			Healthy:    healthy,
+			LastError:  lastErr,
+		}
+		if !lastProbe.IsZero() {
+			entry.LastProbe = time.Since(lastProbe).Truncate(time.Second).String()
+		}
+		snap.Backends = append(snap.Backends, entry)
 	}
 	return snap
 }

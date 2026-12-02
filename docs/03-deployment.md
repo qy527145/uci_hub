@@ -95,6 +95,7 @@ scheduler = "least_load"  # round_robin | least_load | affinity | weighted
 resume_window = "60s"
 queue_timeout = "30s"
 max_hops = 1              # 允许经过几层 gateway
+health_interval = "15s"   # 远端后端探活间隔
 
 [billing]
 enabled = false

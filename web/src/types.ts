@@ -13,6 +13,9 @@ export interface BackendStatus {
   available: boolean
   local?: boolean
   dynamic?: boolean
+  healthy?: boolean
+  last_probe?: string
+  last_error?: string
 }
 
 export interface EngineConfig {
@@ -59,6 +62,20 @@ export interface Guide {
   version: string
   init_cmd?: string
   downloads?: string[]
+}
+
+export interface ServerGuide {
+  ws_url: string
+  register_url: string
+  auth: boolean
+  init_cmd: string
+  run_cmd: string
+  config_toml: string
+  curl_cmd: string
+  install_cmd: string
+  health_sec: number
+  version: string
+  downloads: string[]
 }
 
 export interface BillingInfo {

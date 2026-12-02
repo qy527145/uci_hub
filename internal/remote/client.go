@@ -37,6 +37,10 @@ type Client struct {
 	conn transport.Conn
 	cfg  Config
 
+	// Advertised by WELCOME; used by Gateway health probes.
+	engineType string
+	capacity   int
+
 	sessionMu sync.Mutex
 	sessionID string
 
@@ -141,12 +145,14 @@ func Dial(ctx context.Context, t transport.Transport, addr string, cfg Config) (
 	_ = conn.SetReadDeadline(time.Time{})
 
 	c := &Client{
-		conn:      conn,
-		cfg:       cfg,
-		sessionID: sid,
-		lines:     make(chan string, 1024),
-		acks:      make(chan *protocol.Message, 4),
-		done:      make(chan struct{}),
+		conn:       conn,
+		cfg:        cfg,
+		engineType: welcome.EngineType,
+		capacity:   welcome.Capacity,
+		sessionID:  sid,
+		lines:      make(chan string, 1024),
+		acks:       make(chan *protocol.Message, 4),
+		done:       make(chan struct{}),
 	}
 	c.lastRecv.Store(time.Now().UnixNano())
 	go c.readLoop()
@@ -305,6 +311,13 @@ func (c *Client) SessionID() string {
 	defer c.sessionMu.Unlock()
 	return c.sessionID
 }
+
+// EngineType returns the engine type advertised in WELCOME.
+func (c *Client) EngineType() string { return c.engineType }
+
+// Capacity returns the concurrent-session capacity advertised in WELCOME
+// (0 = unlimited or unknown).
+func (c *Client) Capacity() int { return c.capacity }
 
 func (c *Client) setSessionID(id string) {
 	if id == "" {

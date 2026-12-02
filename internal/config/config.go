@@ -91,14 +91,15 @@ type upstreamFile struct {
 }
 
 type policyFile struct {
-	Lifecycle    string `toml:"lifecycle"`
-	PoolSize     int    `toml:"pool_size"`
-	Allocation   string `toml:"allocation"`
-	Scheduler    string `toml:"scheduler"`
-	ResumeWindow string `toml:"resume_window"`
-	QueueTimeout string `toml:"queue_timeout"`
-	MaxHops      int    `toml:"max_hops"`
-	ShellPath    string `toml:"shell_path"`
+	Lifecycle      string `toml:"lifecycle"`
+	PoolSize       int    `toml:"pool_size"`
+	Allocation     string `toml:"allocation"`
+	Scheduler      string `toml:"scheduler"`
+	ResumeWindow   string `toml:"resume_window"`
+	QueueTimeout   string `toml:"queue_timeout"`
+	MaxHops        int    `toml:"max_hops"`
+	HealthInterval string `toml:"health_interval"`
+	ShellPath      string `toml:"shell_path"`
 }
 
 type billingFile struct {
@@ -143,6 +144,11 @@ func LoadGateway(path string) (gateway.Config, error) {
 		return cfg, err
 	}
 	cfg.Policy.MaxHops = f.Policy.MaxHops
+	if d, err := parseDuration(f.Policy.HealthInterval); err == nil && d > 0 {
+		cfg.Policy.HealthInterval = int64(d / time.Second)
+	} else if err != nil {
+		return cfg, err
+	}
 	if f.Policy.Lifecycle != "" {
 		cfg.Policy.Lifecycle = f.Policy.Lifecycle
 	}
@@ -312,14 +318,15 @@ func WriteGatewayConfig(path string, cfg gateway.Config) error {
 		return fmt.Errorf("config: empty gateway config path")
 	}
 	policy := policyFile{
-		Lifecycle:    cfg.Policy.Lifecycle,
-		PoolSize:     cfg.Policy.PoolSize,
-		Allocation:   cfg.Policy.Allocation,
-		Scheduler:    cfg.Policy.Scheduler,
-		ResumeWindow: fmt.Sprintf("%ds", cfg.Policy.ResumeWindow),
-		QueueTimeout: fmt.Sprintf("%ds", cfg.Policy.QueueTimeout),
-		MaxHops:      cfg.Policy.MaxHops,
-		ShellPath:    cfg.Policy.ShellPath,
+		Lifecycle:      cfg.Policy.Lifecycle,
+		PoolSize:       cfg.Policy.PoolSize,
+		Allocation:     cfg.Policy.Allocation,
+		Scheduler:      cfg.Policy.Scheduler,
+		ResumeWindow:   fmt.Sprintf("%ds", cfg.Policy.ResumeWindow),
+		QueueTimeout:   fmt.Sprintf("%ds", cfg.Policy.QueueTimeout),
+		MaxHops:        cfg.Policy.MaxHops,
+		HealthInterval: fmt.Sprintf("%ds", cfg.Policy.HealthInterval),
+		ShellPath:      cfg.Policy.ShellPath,
 	}
 	file := gatewayFile{
 		Role:     "gateway",

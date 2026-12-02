@@ -46,6 +46,7 @@ scheduler = "least_load"    # round_robin | least_load | affinity | weighted
 resume_window = "60s"
 queue_timeout = "30s"
 max_hops = 1                # reject sessions that traversed more gateways
+health_interval = "15s"     # probe idle remote backends with a WS handshake
 # shell_path = "/usr/local/bin/uci_shell"  # literal Shell_g backends
 
 [billing]

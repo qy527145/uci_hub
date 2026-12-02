@@ -37,7 +37,9 @@ func (g *Server) registrationLoop(ctx context.Context) {
 	}
 	addr := up.AdvertiseAddr
 	if addr == "" {
-		addr = defaultAdvertiseAddr(g.cfg.Listen)
+		// Use the bound address, not the configured one: a listen port of 0
+		// would otherwise advertise an unusable ":0".
+		addr = defaultAdvertiseAddr(g.Addr())
 	}
 	ttl := 3 * up.Interval
 	if ttl < defaultRegistrationTTL {
@@ -52,6 +54,7 @@ func (g *Server) registrationLoop(ctx context.Context) {
 			Capacity:   engine.MaxSessions,
 			Version:    protocol.Version,
 			TTLSeconds: int(ttl / time.Second),
+			Token:      g.cfg.Token,
 		}
 		if !engine.Enabled() && len(g.statusBackends()) == 0 {
 			g.log.Warn("gateway: registered upstream but exposes no compute")
@@ -92,7 +95,12 @@ func (g *Server) statusBackends() []*Backend {
 
 func postRegistration(ctx context.Context, up UpstreamConfig, reg Registration) error {
 	u := up.URL
-	if !strings.Contains(u, "://") {
+	switch {
+	case strings.HasPrefix(u, "wss://"):
+		u = "https://" + strings.TrimPrefix(u, "wss://")
+	case strings.HasPrefix(u, "ws://"):
+		u = "http://" + strings.TrimPrefix(u, "ws://")
+	case !strings.Contains(u, "://"):
 		u = "http://" + u
 	}
 	u = strings.TrimRight(u, "/") + "/api/register"
@@ -174,20 +182,21 @@ func (g *Server) UpsertRegistration(reg Registration) error {
 		}
 		b.cfg.EngineType = reg.EngineType
 		b.cfg.MaxSessions = reg.Capacity
+		b.cfg.Token = reg.Token
 		b.lastSeen = now
 		b.expires = now.Add(ttl)
 		return nil
 	}
-	g.backends = append(g.backends, &Backend{
-		cfg: BackendConfig{
-			Addr:        reg.Addr,
-			EngineType:  reg.EngineType,
-			MaxSessions: reg.Capacity,
-		},
-		dynamic:  true,
-		lastSeen: now,
-		expires:  now.Add(ttl),
+	b := newBackend(BackendConfig{
+		Addr:        reg.Addr,
+		EngineType:  reg.EngineType,
+		MaxSessions: reg.Capacity,
+		Token:       reg.Token,
 	})
+	b.dynamic = true
+	b.lastSeen = now
+	b.expires = now.Add(ttl)
+	g.backends = append(g.backends, b)
 	g.log.Info("gateway: backend registered", "addr", reg.Addr, "engine_type", reg.EngineType, "capacity", reg.Capacity, "ttl", ttl)
 	return nil
 }

@@ -62,6 +62,7 @@ Shell 侧：重连后先 `RESUME(last_seq)`；未命中则 `REPLAY` 本地快照
 | 4 Shell 可用 | ✅ | `TestShellEndToEnd`（真实 stdio 管道） |
 | 5 会话恢复 | ✅ | Gateway 保留/补发、过期重放、Shell 网关重启后重放 |
 | 6 级联 + 池化 + 路由 | ✅ | `TestGatewayCascade`、`TestGatewayFailovers*`、调度器单测、`TestGatewayPoolPrewarmsBackends` |
+| 6.5 注册 + 探活 | ✅ | `TestGatewayRegistrationServesCompute`、`TestGatewayProbesBackends`、`TestGatewayRejectsHopLimit` |
 | 7 多租户切面 | ◐ | token + 用量计量已具备；配额/隔离按 `max_sessions` 与排队策略表达，未做独立租户账本 |
 
 ## 8. Web 界面与 WebSocket 传输
@@ -77,6 +78,8 @@ Gateway 默认只有一个端口（`0.0.0.0:11717`，可用 `--host/--port/--lis
 | `/api/backends` | 后端增删查（GET/POST/DELETE），持久化到状态文件 |
 | `/api/engine` | 本地引擎配置读取/热更新（GET/PUT）；未设置 token 时拒绝写入 |
 | `/api/register` | 接收上游注册（POST），按租约加入动态后端 |
+| `/api/server-guide` | 服务端接入引导：上游地址、init 命令、TOML 片段、curl 示例 |
+| `/api/backends/probe` | 对指定后端立即执行一次探活（POST） |
 | `/api/policy` | 服务策略读取与热更新（GET/PUT） |
 | `/api/guide` | 客户端接入信息（WS 地址、命令、下载项） |
 | `/api/billing` `/api/tenants` | 计费 / 多租户预留接口（空实现，形态已固定） |
@@ -113,6 +116,13 @@ uci_shell            # 自动读取上面的配置
 配置查找顺序：`--config` → `$UCI_HUB_CONFIG` → `<UserConfigDir>/uci_hub/shell.toml`
 （macOS `~/Library/Application Support`，Linux `~/.config`，Windows `%AppData%`）。
 `init` 以 0600 写入，重复执行时只覆盖传入的字段；命令行 `--addr` / `--token` 仍然优先，旧用法完全保留。
+
+### 注册与探活
+
+- 算力 Gateway 的 `[upstream]` 每 `interval` POST `/api/register`，上报 `addr`、`engine_type`、`capacity`、`ttl_seconds` 和回连 token。
+- 上游把注册项标记为 dynamic：不写状态文件，租约到期即淘汰。
+- 探活是 WS 握手（HELLO / WELCOME / CLOSE），`Client: "probe"`。被探方不会 spawn 引擎、不占会话槽、不写计费；连续 3 次失败才标记 unhealthy，成功一次立即恢复。
+- `advertise_addr` 未配置时取实际绑定地址，端口为 0 的测试监听也能上报可用地址。
 
 ### 路由表更新
 
