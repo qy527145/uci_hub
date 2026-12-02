@@ -40,13 +40,17 @@ export default function Policies() {
   const toast = useToast()
 
   useEffect(() => {
+    const ctrl = new AbortController()
     api.policy
-      .get()
+      .get(ctrl.signal)
       .then((x) => {
         setP(x)
         setSaved(x)
       })
-      .catch(() => {})
+      .catch((e: unknown) => {
+        if (e instanceof DOMException && e.name === 'AbortError') return
+      })
+    return () => ctrl.abort()
   }, [])
 
   const dirty = JSON.stringify(p) !== JSON.stringify(saved)

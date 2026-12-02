@@ -96,7 +96,11 @@ export default function Onboarding() {
   const [os, setOS] = useState<OS>(detectOS())
 
   useEffect(() => {
-    api.guide().then(setGuide).catch(() => {})
+    const ctrl = new AbortController()
+    api.guide(ctrl.signal).then(setGuide).catch((e: unknown) => {
+      if (e instanceof DOMException && e.name === 'AbortError') return
+    })
+    return () => ctrl.abort()
   }, [])
 
   const wsURL = guide?.ws_url ?? `ws://${location.host}/ucinet`

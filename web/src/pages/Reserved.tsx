@@ -30,7 +30,11 @@ function Reserved({ items }: { items: { title: string; desc: string }[] }) {
 export function Billing() {
   const [b, setB] = useState<BillingInfo | null>(null)
   useEffect(() => {
-    api.billing().then(setB).catch(() => {})
+    const ctrl = new AbortController()
+    api.billing(ctrl.signal).then(setB).catch((e: unknown) => {
+      if (e instanceof DOMException && e.name === 'AbortError') return
+    })
+    return () => ctrl.abort()
   }, [])
   return (
     <div style={{ display: 'grid', gap: 18 }}>
@@ -60,7 +64,11 @@ export function Billing() {
 export function Tenants() {
   const [t, setT] = useState<TenantsInfo | null>(null)
   useEffect(() => {
-    api.tenants().then(setT).catch(() => {})
+    const ctrl = new AbortController()
+    api.tenants(ctrl.signal).then(setT).catch((e: unknown) => {
+      if (e instanceof DOMException && e.name === 'AbortError') return
+    })
+    return () => ctrl.abort()
   }, [])
   return (
     <div style={{ display: 'grid', gap: 18 }}>

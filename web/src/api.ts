@@ -6,38 +6,52 @@ function url(path: string): string {
   return token ? `${path}${path.includes('?') ? '&' : '?'}token=${encodeURIComponent(token)}` : path
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url(path), {
-    ...init,
-    headers: {
-      ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...init?.headers,
-    },
-  })
-  if (!res.ok) {
-    const body = await res.text()
-    throw new Error(body || `HTTP ${res.status}`)
+const REQUEST_TIMEOUT_MS = 8000
+
+async function request<T>(path: string, init?: RequestInit, signal?: AbortSignal): Promise<T> {
+  const ctrl = new AbortController()
+  const timer = setTimeout(() => ctrl.abort(new DOMException('Request timeout', 'TimeoutError')), REQUEST_TIMEOUT_MS)
+  // Chain external signal into the internal controller.
+  const onExternalAbort = () => ctrl.abort(signal!.reason)
+  signal?.addEventListener('abort', onExternalAbort)
+
+  try {
+    const res = await fetch(url(path), {
+      ...init,
+      signal: ctrl.signal,
+      headers: {
+        ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...init?.headers,
+      },
+    })
+    if (!res.ok) {
+      const body = await res.text()
+      throw new Error(body || `HTTP ${res.status}`)
+    }
+    if (res.status === 204) return undefined as T
+    return (await res.json()) as T
+  } finally {
+    clearTimeout(timer)
+    signal?.removeEventListener('abort', onExternalAbort)
   }
-  if (res.status === 204) return undefined as T
-  return (await res.json()) as T
 }
 
 export const api = {
-  status: () => request<Status>('/api/status'),
+  status: (signal?: AbortSignal) => request<Status>('/api/status', undefined, signal),
   backends: {
-    list: () => request<BackendStatus[]>('/api/backends'),
+    list: (signal?: AbortSignal) => request<BackendStatus[]>('/api/backends', undefined, signal),
     add: (cfg: BackendConfig) =>
       request<BackendConfig>('/api/backends', { method: 'POST', body: JSON.stringify(cfg) }),
     remove: (addr: string) =>
       request<{ removed: string }>(`/api/backends?addr=${encodeURIComponent(addr)}`, { method: 'DELETE' }),
   },
   policy: {
-    get: () => request<Policy>('/api/policy'),
+    get: (signal?: AbortSignal) => request<Policy>('/api/policy', undefined, signal),
     set: (p: Policy) => request<Policy>('/api/policy', { method: 'PUT', body: JSON.stringify(p) }),
   },
-  guide: () => request<Guide>('/api/guide'),
-  billing: () => request<BillingInfo>('/api/billing'),
-  tenants: () => request<TenantsInfo>('/api/tenants'),
+  guide: (signal?: AbortSignal) => request<Guide>('/api/guide', undefined, signal),
+  billing: (signal?: AbortSignal) => request<BillingInfo>('/api/billing', undefined, signal),
+  tenants: (signal?: AbortSignal) => request<TenantsInfo>('/api/tenants', undefined, signal),
 }
 

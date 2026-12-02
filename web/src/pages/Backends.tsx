@@ -18,11 +18,24 @@ export default function Backends() {
   })
   const toast = useToast()
 
-  const load = () => api.backends.list().then(setList).catch(() => {})
+  const load = (signal?: AbortSignal) =>
+    api.backends.list(signal).then(setList).catch((e: unknown) => {
+      if (e instanceof DOMException && e.name === 'AbortError') return
+    })
   useEffect(() => {
-    load()
-    const t = setInterval(load, 3000)
-    return () => clearInterval(t)
+    let ctrl = new AbortController()
+    let t: ReturnType<typeof setInterval>
+    const tick = () => {
+      ctrl.abort()
+      ctrl = new AbortController()
+      load(ctrl.signal)
+    }
+    tick()
+    t = setInterval(tick, 3000)
+    return () => {
+      clearInterval(t)
+      ctrl.abort()
+    }
   }, [])
 
   const submit = async () => {

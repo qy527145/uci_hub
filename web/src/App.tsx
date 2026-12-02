@@ -49,21 +49,27 @@ export default function App() {
   }, [])
 
   useEffect(() => {
-    let alive = true
-    const load = () =>
+    let ctrl = new AbortController()
+    let t: ReturnType<typeof setInterval>
+    const load = () => {
+      ctrl.abort()
+      ctrl = new AbortController()
       api
-        .status()
+        .status(ctrl.signal)
         .then((s) => {
-          if (!alive) return
           setStatus(s)
           setOnline(true)
         })
-        .catch(() => alive && setOnline(false))
+        .catch((e: unknown) => {
+          if (e instanceof DOMException && e.name === 'AbortError') return
+          setOnline(false)
+        })
+    }
     load()
-    const t = setInterval(load, 2000)
+    t = setInterval(load, 2000)
     return () => {
-      alive = false
       clearInterval(t)
+      ctrl.abort()
     }
   }, [])
 
