@@ -100,6 +100,10 @@ export default function Onboarding() {
   }, [])
 
   const wsURL = guide?.ws_url ?? `ws://${location.host}/ucinet`
+  const available = guide?.downloads ?? []
+  const offered = binaries[os].filter(
+    (b) => available.length === 0 || available.includes(b.file),
+  )
   const exe = os === 'windows' ? 'uci_shell.exe' : './uci_shell'
   const cmd = useMemo(() => {
     const tok = guide?.auth ? ' --token YOUR_TOKEN' : ''
@@ -125,7 +129,7 @@ export default function Onboarding() {
       >
         <Step n={1} title="下载 uci_shell">
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            {binaries[os].map((b) => (
+            {(offered.length ? offered : binaries[os]).map((b) => (
               <a key={b.file} href={`/downloads/${b.file}`} download>
                 <Button variant="ghost">
                   ↓ {b.file} <span style={{ color: 'var(--slate)', marginLeft: 4 }}>{b.label}</span>

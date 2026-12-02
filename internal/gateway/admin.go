@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"uci_hub/internal/protocol"
@@ -288,18 +289,41 @@ func (g *Server) apiGuide(rw http.ResponseWriter, r *http.Request) {
 		scheme = "wss"
 	}
 	host := r.Host
+	wsURL := scheme + "://" + host + transport.DefaultWSPath
 	writeJSON(rw, http.StatusOK, map[string]any{
-		"ws_url":   scheme + "://" + host + transport.DefaultWSPath,
+		"ws_url":   wsURL,
 		"tcp_addr": g.Addr(),
 		"auth":     g.cfg.Token != "",
 		"shell_cmds": map[string]string{
-			"macos":   "./uci_shell --addr " + scheme + "://" + host + transport.DefaultWSPath,
-			"linux":   "./uci_shell --addr " + scheme + "://" + host + transport.DefaultWSPath,
-			"windows": "uci_shell.exe --addr " + scheme + "://" + host + transport.DefaultWSPath,
+			"macos":   "./uci_shell --addr " + wsURL,
+			"linux":   "./uci_shell --addr " + wsURL,
+			"windows": "uci_shell.exe --addr " + wsURL,
 		},
 		"version":      protocolVersion(),
+		"downloads":    listDownloads(),
 		"reservations": []string{"billing", "tenants"},
 	})
+}
+
+// listDownloads enumerates client binaries available under the downloads
+// directory so the onboarding page only offers what actually exists.
+func listDownloads() []string {
+	dir := os.Getenv("UCI_HUB_DOWNLOADS")
+	if dir == "" {
+		dir = "downloads"
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return []string{}
+	}
+	out := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasPrefix(e.Name(), "uci_shell") {
+			continue
+		}
+		out = append(out, e.Name())
+	}
+	return out
 }
 
 func (g *Server) apiBilling(rw http.ResponseWriter, r *http.Request) {
