@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"uci_hub/internal/engine"
+	"uci_hub/internal/envkv"
 	"uci_hub/internal/uci"
 )
 
@@ -32,6 +33,11 @@ func (e EngineConfig) Enabled() bool { return e.Path != "" }
 
 // normalize fills defaults and validates the executable.
 func (e *EngineConfig) normalize() error {
+	env, err := envkv.Parse(e.Env)
+	if err != nil {
+		return fmt.Errorf("gateway: engine.env: %w", err)
+	}
+	e.Env = env
 	if e.Path == "" {
 		return nil
 	}

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"uci_hub/internal/engine"
+	"uci_hub/internal/envkv"
 	"uci_hub/internal/protocol"
 	"uci_hub/internal/remote"
 	"uci_hub/internal/transport"
@@ -77,6 +78,11 @@ func (c *Config) Validate() error {
 	}
 	if err := c.Engine.normalize(); err != nil {
 		return err
+	}
+	if env, err := envkv.Parse(c.Upstream.Env); err != nil {
+		return fmt.Errorf("gateway: upstream.env: %w", err)
+	} else {
+		c.Upstream.Env = env
 	}
 	if c.Upstream.URL != "" {
 		if c.Upstream.Interval <= 0 {
@@ -148,6 +154,13 @@ func NewWithState(cfg Config, log *slog.Logger, statePath string) (*Server, erro
 	}
 	sched, err := NewScheduler(cfg.Policy.Scheduler)
 	if err != nil {
+		return nil, err
+	}
+	// The upstream env applies to every dial this process makes (provider
+	// links, downstream backends, health probes) so a proxy configured for
+	// the hub is visible to net/http's ProxyFromEnvironment. Unlike the shell
+	// there is no "config not in effect" mode: a bad entry stops startup.
+	if err := envkv.Apply(cfg.Upstream.Env); err != nil {
 		return nil, err
 	}
 	g := &Server{

@@ -8,21 +8,55 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/BurntSushi/toml"
 
+	"uci_hub/internal/envkv"
 	"uci_hub/internal/gateway"
 	"uci_hub/internal/shell"
 )
 
 type shellFile struct {
-	Addr            string `toml:"addr"`
-	Token           string `toml:"token"`
-	ReconnectWindow string `toml:"reconnect_window"`
-	PingInterval    string `toml:"ping_interval"`
-	IdleTimeout     string `toml:"idle_timeout"`
+	Addr            string            `toml:"addr"`
+	Token           string            `toml:"token"`
+	ReconnectWindow string            `toml:"reconnect_window"`
+	PingInterval    string            `toml:"ping_interval"`
+	IdleTimeout     string            `toml:"idle_timeout"`
+	Env             map[string]string `toml:"env"`
+}
+
+// envMapToEntries flattens a TOML table into sorted KEY=VALUE entries.
+func envMapToEntries(m map[string]string) []string {
+	if len(m) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, k+"="+m[k])
+	}
+	return out
+}
+
+// envEntriesToMap is the inverse, keeping values as strings.
+func envEntriesToMap(entries []string) map[string]string {
+	if len(entries) == 0 {
+		return nil
+	}
+	m := make(map[string]string, len(entries))
+	for _, kv := range entries {
+		if k, v, ok := strings.Cut(kv, "="); ok && k != "" {
+			m[k] = v
+		}
+	}
+	return m
 }
 
 // LoadShell loads shell.toml. An empty path returns defaults.
@@ -40,6 +74,11 @@ func LoadShell(path string) (shell.Config, error) {
 	}
 	if f.Token != "" {
 		cfg.Token = f.Token
+	}
+	if env, err := envkv.Parse(envMapToEntries(f.Env)); err != nil {
+		return cfg, fmt.Errorf("config: %s: %w", path, err)
+	} else {
+		cfg.Env = env
 	}
 	var err error
 	if cfg.ReconnectWindow, err = parseDur(f.ReconnectWindow, cfg.ReconnectWindow); err != nil {
@@ -76,19 +115,60 @@ type gatewayFile struct {
 type engineFile struct {
 	Path         string            `toml:"path"`
 	Args         []string          `toml:"args"`
-	Env          []string          `toml:"env"`
+	Env          stringList        `toml:"env"`
 	Type         string            `toml:"type"`
 	Options      map[string]string `toml:"options"`
 	MaxSessions  int               `toml:"max_sessions"`
 	ReadyTimeout string            `toml:"ready_timeout"`
 }
 
+// stringList accepts an environment table either as a TOML table
+// (`[engine.env]` with KEY = "VALUE") or as the plain list written by
+// `uci_gateway init` (`env = ["KEY=VALUE"]`). Values stay strings, so a port
+// or a numeric id is never re-encoded as an integer.
+type stringList []string
+
+func (l *stringList) UnmarshalTOML(v any) error {
+	switch t := v.(type) {
+	case map[string]any:
+		keys := make([]string, 0, len(t))
+		for k := range t {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		out := make([]string, 0, len(keys))
+		for _, k := range keys {
+			switch val := t[k].(type) {
+			case string:
+				out = append(out, k+"="+val)
+			default:
+				return fmt.Errorf("engine.env.%s: value must be a string", k)
+			}
+		}
+		*l = out
+		return nil
+	case []any:
+		out := make([]string, 0, len(t))
+		for _, item := range t {
+			s, ok := item.(string)
+			if !ok {
+				return fmt.Errorf("engine.env: entries must be strings")
+			}
+			out = append(out, s)
+		}
+		*l = out
+		return nil
+	}
+	return fmt.Errorf("engine.env: expected a table or a list of strings")
+}
+
 type upstreamFile struct {
-	URL      string `toml:"url"`
-	Token    string `toml:"token"`
-	Mode     string `toml:"mode"` // "provider" (default) | "off"
-	NodeID   string `toml:"node_id"`
-	Interval string `toml:"interval"`
+	URL      string     `toml:"url"`
+	Token    string     `toml:"token"`
+	Mode     string     `toml:"mode"` // "provider" (default) | "off"
+	NodeID   string     `toml:"node_id"`
+	Interval string     `toml:"interval"`
+	Env      stringList `toml:"env"`
 }
 
 type policyFile struct {
@@ -141,6 +221,7 @@ func LoadGateway(path string) (gateway.Config, error) {
 		Token:  f.Upstream.Token,
 		Mode:   f.Upstream.Mode,
 		NodeID: f.Upstream.NodeID,
+		Env:    f.Upstream.Env,
 	}
 	if cfg.Upstream.Interval, err = parseDur(f.Upstream.Interval, 0); err != nil {
 		return cfg, err
@@ -253,6 +334,7 @@ func WriteShellConfig(path string, cfg shell.Config) error {
 		ReconnectWindow: cfg.ReconnectWindow.String(),
 		PingInterval:    cfg.PingInterval.String(),
 		IdleTimeout:     cfg.IdleTimeout.String(),
+		Env:             envEntriesToMap(cfg.Env),
 	}); err != nil {
 		return fmt.Errorf("config: encode shell config: %w", err)
 	}
@@ -348,6 +430,7 @@ func WriteGatewayConfig(path string, cfg gateway.Config) error {
 			Token:  cfg.Upstream.Token,
 			Mode:   cfg.Upstream.Mode,
 			NodeID: cfg.Upstream.NodeID,
+			Env:    stringList(cfg.Upstream.Env),
 		},
 		Policy: policy,
 		Billing: billingFile{

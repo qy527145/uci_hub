@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -46,6 +47,7 @@ func (w WS) Dial(ctx context.Context, addr string) (Conn, error) {
 	u := buildWSURL(addr, w.wsPath())
 	wc, _, err := websocket.Dial(ctx, u, &websocket.DialOptions{
 		CompressionMode: websocket.CompressionDisabled,
+		HTTPClient:      &http.Client{Transport: proxyTransport()},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("transport ws: dial %s: %w", addr, err)
@@ -219,6 +221,33 @@ type wsAddr struct{ s string }
 
 func (a wsAddr) Network() string { return "ws" }
 func (a wsAddr) String() string  { return a.s }
+
+// proxyTransport follows the standard HTTP(S)_PROXY / NO_PROXY variables, but
+// only for addresses Go's ProxyFromEnvironment does not special-case. Loopback
+// names (localhost, 127.0.0.1, ::1) never go through a proxy: a provider link
+// to a hub on the same machine, or a shell aimed at a local gateway, means
+// "this machine", and no "add it to NO_PROXY" advice helps a chess GUI that
+// passes no arguments. LAN names and IPs keep the standard behaviour, so an
+// https_proxy exported for the whole host still reaches a remote hub.
+func proxyTransport() *http.Transport {
+	return &http.Transport{
+		Proxy: func(req *http.Request) (*url.URL, error) {
+			if isLoopbackHost(req.URL.Hostname()) {
+				return nil, nil
+			}
+			return http.ProxyFromEnvironment(req)
+		},
+	}
+}
+
+// isLoopbackHost reports whether host names this machine.
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
 
 // buildWSURL ensures addr is a ws:// / wss:// URL with a path.
 func buildWSURL(addr, defaultPath string) string {

@@ -11,10 +11,12 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
 	"uci_hub/internal/config"
+	"uci_hub/internal/envkv"
 	"uci_hub/internal/gateway"
 	"uci_hub/internal/protocol"
 )
@@ -39,11 +41,11 @@ func usage() {
 usage:
   uci_gateway [--config PATH] [--host HOST] [--port PORT] [--listen ADDR]
               [--state PATH] [--engine-path PATH] [--engine-type NAME]
-              [--upstream URL] [--upstream-mode MODE] [--node-id ID]
+              [--upstream URL] [--upstream-mode MODE] [--node-id ID] [-e KEY=VALUE]...
   uci_gateway init [--config PATH] [--host HOST] [--port PORT]
                    [--engine-path PATH] [--engine-type NAME] [--engine-max N]
                    [--token TOKEN] [--upstream URL] [--upstream-mode MODE]
-                   [--node-id ID]
+                   [--node-id ID] [-e KEY=VALUE]...
   uci_gateway version
 
 Without flags, the gateway reads the config written by 'uci_gateway init'
@@ -55,6 +57,11 @@ to run as a pure router.
 
 [upstream] makes this gateway dial its hub and declare itself as compute
 (mode = "provider"). The hub never dials it, so it works from behind NAT.
+
+  -e sets an environment variable for this process before it dials (repeatable).
+     -e KEY=VALUE passes the value literally; a bare -e KEY copies $KEY.
+     In init, -e entries are merged into the [upstream] env table.
+     Loopback addresses never go through a proxy regardless of -e.
 `)
 }
 
@@ -70,6 +77,7 @@ func run(args []string, log *slog.Logger) {
 	upstream := fs.String("upstream", "", "upstream gateway URL to dial as compute")
 	upstreamMode := fs.String("upstream-mode", "", "provider (default) or off")
 	nodeID := fs.String("node-id", "", "stable id announced to the upstream")
+	upstreamEnv := envFlags(fs)
 	version := fs.Bool("version", false, "print version")
 	_ = fs.Parse(args)
 	if *version {
@@ -102,6 +110,9 @@ func run(args []string, log *slog.Logger) {
 	}
 	if *nodeID != "" {
 		cfg.Upstream.NodeID = *nodeID
+	}
+	if cfg.Upstream.Env, err = envkv.Merge(cfg.Upstream.Env, *upstreamEnv); err != nil {
+		fatal(log, err)
 	}
 	statePath := *state
 	if statePath == "" {
@@ -137,6 +148,7 @@ func runInit(args []string) {
 	upstreamToken := fs.String("upstream-token", "", "token presented to the upstream")
 	upstreamMode := fs.String("upstream-mode", "", "provider (default) or off")
 	nodeID := fs.String("node-id", "", "stable id announced to the upstream")
+	upstreamEnv := envFlags(fs)
 	_ = fs.Parse(args)
 
 	path := *configPath
@@ -188,6 +200,11 @@ func runInit(args []string) {
 	if cfg.Upstream.URL != "" && cfg.Upstream.Mode == "" {
 		cfg.Upstream.Mode = "provider"
 	}
+	var envErr error
+	if cfg.Upstream.Env, envErr = envkv.Merge(cfg.Upstream.Env, *upstreamEnv); envErr != nil {
+		fmt.Fprintln(os.Stderr, "uci_gateway init:", envErr)
+		os.Exit(2)
+	}
 	if cfg.Engine.Enabled() && cfg.Engine.MaxSessions == 0 {
 		// A home gateway left unlimited is a fork bomb waiting for a client.
 		cfg.Engine.MaxSessions = 4
@@ -217,6 +234,9 @@ func runInit(args []string) {
 	fmt.Printf("  state = %s\n", config.DefaultStatePath(path))
 	if cfg.Token != "" {
 		fmt.Println("  token = <set>")
+	}
+	if len(cfg.Upstream.Env) > 0 {
+		fmt.Printf("  upstream env = %s\n", strings.Join(envkv.Names(cfg.Upstream.Env), ", "))
 	}
 	fmt.Println("launch the gateway with no arguments to use it.")
 }
@@ -250,6 +270,23 @@ func joinHostPort(host, port string) string {
 		return ":" + port
 	}
 	return host + ":" + port
+}
+
+// envFlags registers the repeatable -e KEY=VALUE flag.
+func envFlags(fs *flag.FlagSet) *stringSlice {
+	var v stringSlice
+	fs.Var(&v, "e", "environment entry KEY=VALUE (or KEY to copy $KEY); repeatable")
+	return &v
+}
+
+// stringSlice is a flag.Value that appends on every occurrence.
+type stringSlice []string
+
+func (s *stringSlice) String() string { return strings.Join(*s, " ") }
+
+func (s *stringSlice) Set(v string) error {
+	*s = append(*s, v)
+	return nil
 }
 
 func flagSet(fs *flag.FlagSet, name string) bool {

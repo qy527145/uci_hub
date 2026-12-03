@@ -8,10 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"sync"
 	"time"
 
+	"uci_hub/internal/envkv"
 	"uci_hub/internal/protocol"
 	"uci_hub/internal/remote"
 	"uci_hub/internal/session"
@@ -32,6 +34,10 @@ type Config struct {
 	ReconnectWindow time.Duration
 	PingInterval    time.Duration
 	IdleTimeout     time.Duration
+	// Env holds KEY=VALUE overrides applied to this process before it dials,
+	// so the dial honours e.g. a per-shell http_proxy / no_proxy that the GUI
+	// cannot pass as arguments. Later entries win; Parse keeps them unique.
+	Env []string
 }
 
 // DefaultConfig returns Shell defaults.
@@ -91,6 +97,10 @@ type runner struct {
 	// the engine's own identity and option list instead of the placeholder.
 	servedUCI     bool
 	servedIsReady bool
+	// scripted is true when stdin is not an interactive terminal (a pipe or a
+	// redirected file). There `quit` means "end of script", so the answer to
+	// an in-flight search is drained instead of dropped.
+	scripted bool
 	// warnedQueued keeps the "command queued" notice to one line.
 	warnedQueued bool
 	// warnedDial keeps the "gateway unreachable" notice to one line.
@@ -118,11 +128,15 @@ func Run(ctx context.Context, cfg Config, stdin io.Reader, stdout, stderr io.Wri
 	if err := cfg.Validate(); err != nil {
 		return err
 	}
+	if err := envkv.Apply(cfg.Env); err != nil {
+		return err
+	}
 	r := &runner{
 		cfg:          cfg,
 		out:          &lockedWriter{w: stdout},
 		errOut:       stderr,
 		tracker:      session.NewTracker(),
+		scripted:     !stdinIsTerminal(stdin),
 		done:         make(chan struct{}),
 		firstAttempt: make(chan struct{}),
 		startedAt:    time.Now(),
@@ -175,11 +189,32 @@ func Run(ctx context.Context, cfg Config, stdin io.Reader, stdout, stderr io.Wri
 				return <-readErr
 			}
 			if r.handleLine(strings.TrimRight(line, "\r")) {
+				// In a script the last line is usually `quit` right after the
+				// search, so quit must behave like end-of-input: drain the
+				// answer instead of dropping it. Interactively there is nobody
+				// left to read the output, so quit stays immediate.
+				if r.scripted {
+					r.drain()
+				}
 				r.stop()
 				return nil
 			}
 		}
 	}
+}
+
+// stdinIsTerminal reports whether r is an interactive terminal. A pipe or a
+// redirected file is not: those callers drive the shell from a script.
+func stdinIsTerminal(r io.Reader) bool {
+	f, ok := r.(*os.File)
+	if !ok {
+		return false
+	}
+	info, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	return info.Mode()&os.ModeCharDevice != 0
 }
 
 // drain waits for an in-flight search to finish before the shell exits. It

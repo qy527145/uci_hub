@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"uci_hub/internal/config"
+	"uci_hub/internal/envkv"
 	"uci_hub/internal/protocol"
 	"uci_hub/internal/shell"
 )
@@ -45,9 +46,10 @@ func usage() {
 	fmt.Fprint(os.Stdout, `uci_shell — UCI engine shell for a uci_hub gateway
 
 usage:
-  uci_shell [--config PATH] [--addr HOST:PORT] [--token TOKEN]
+  uci_shell [--config PATH] [--addr HOST:PORT] [--token TOKEN] [-e KEY=VALUE]...
   uci_shell init [--config PATH] [--addr HOST:PORT] [--token TOKEN]
                  [--reconnect-window 60s] [--ping-interval 20s] [--idle-timeout 60s]
+                 [-e KEY=VALUE]...
   uci_shell version
 
 Without flags, the shell reads the config written by 'uci_shell init'
@@ -55,6 +57,10 @@ Without flags, the shell reads the config written by 'uci_shell init'
 so a chess GUI can load the binary with no arguments.
 
   --addr accepts host:port or ws://host:port[/ucinet].
+  -e sets an environment variable for this shell (repeatable). -e KEY=VALUE
+     passes the value literally; a bare -e KEY copies $KEY from the caller.
+     In init, -e entries are merged into the [env] table of the config.
+     Loopback addresses never go through a proxy regardless of -e.
 `)
 }
 
@@ -63,6 +69,7 @@ func runShell(args []string, log *slog.Logger) {
 	configPath := fs.String("config", "", "path to shell.toml (default: auto-discovered)")
 	addr := fs.String("addr", "", "downstream uci_net address, e.g. 127.0.0.1:11717 or ws://host:11717")
 	token := fs.String("token", "", "bearer token")
+	env := envFlags(fs)
 	version := fs.Bool("version", false, "print version")
 	_ = fs.Parse(args)
 	if *version {
@@ -80,6 +87,9 @@ func runShell(args []string, log *slog.Logger) {
 	}
 	if *token != "" {
 		cfg.Token = *token
+	}
+	if cfg.Env, err = envkv.Merge(cfg.Env, *env); err != nil {
+		fatal(log, err)
 	}
 	if cfg.Addr == "" {
 		fmt.Fprintln(os.Stderr, "uci_shell: no server address configured")
@@ -106,6 +116,7 @@ func runInit(args []string) {
 	reconnect := fs.String("reconnect-window", "", "reconnect window, e.g. 60s")
 	ping := fs.String("ping-interval", "", "keepalive ping interval, e.g. 20s")
 	idle := fs.String("idle-timeout", "", "idle timeout, e.g. 60s")
+	env := envFlags(fs)
 	_ = fs.Parse(args)
 
 	path := config.ResolveShellConfig(*configPath)
@@ -132,6 +143,10 @@ func runInit(args []string) {
 		cfg.Token = *token
 	}
 	var err error
+	if cfg.Env, err = envkv.Merge(cfg.Env, *env); err != nil {
+		fmt.Fprintln(os.Stderr, "uci_shell init:", err)
+		os.Exit(2)
+	}
 	if cfg.ReconnectWindow, err = durOr(*reconnect, cfg.ReconnectWindow); err != nil {
 		fmt.Fprintln(os.Stderr, "uci_shell init:", err)
 		os.Exit(2)
@@ -163,6 +178,7 @@ func runInit(args []string) {
 	if cfg.Token != "" {
 		fmt.Println("  token = <set>")
 	}
+	printEnvLine("  env", cfg.Env)
 	// An unresolvable name here would only surface later as a shell that
 	// answers nothing, which is impossible to diagnose from a chess GUI.
 	if host := hostOf(cfg.Addr); host != "" && net.ParseIP(host) == nil {
@@ -194,6 +210,31 @@ func portOf(addr string) string {
 		return "11717"
 	}
 	return addr[i+1:]
+}
+
+// envFlags registers the repeatable -e KEY=VALUE flag.
+func envFlags(fs *flag.FlagSet) *stringSlice {
+	var v stringSlice
+	fs.Var(&v, "e", "environment entry KEY=VALUE (or KEY to copy $KEY); repeatable")
+	return &v
+}
+
+// printEnvLine shows variable names only: values may hold proxy credentials.
+func printEnvLine(label string, entries []string) {
+	if len(entries) == 0 {
+		return
+	}
+	fmt.Printf("%s = %s\n", label, strings.Join(envkv.Names(entries), ", "))
+}
+
+// stringSlice is a flag.Value that appends on every occurrence.
+type stringSlice []string
+
+func (s *stringSlice) String() string { return strings.Join(*s, " ") }
+
+func (s *stringSlice) Set(v string) error {
+	*s = append(*s, v)
+	return nil
 }
 
 func durOr(s string, def time.Duration) (time.Duration, error) {

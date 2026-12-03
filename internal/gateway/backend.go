@@ -66,6 +66,10 @@ type UpstreamConfig struct {
 	NodeID string `json:"node_id,omitempty" toml:"node_id"`
 	// Interval is the initial reconnect backoff; it doubles up to 30s.
 	Interval time.Duration `json:"interval,omitempty" toml:"-"`
+	// Env holds KEY=VALUE overrides in effect while the provider links are
+	// made, so the dial to the hub honours a proxy the gateway was started
+	// with (see shell.Config.Env for the same idea on the shell side).
+	Env []string `json:"env,omitempty" toml:"-"`
 }
 
 // Enabled reports whether this Gateway should dial its hub.

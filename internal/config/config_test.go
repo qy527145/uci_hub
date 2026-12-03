@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -186,6 +187,75 @@ func TestWriteShellConfigRoundTrip(t *testing.T) {
 	}
 }
 
+func TestShellEnvRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "shell.toml")
+	in := shell.DefaultConfig()
+	in.Addr = "ws://gw.example:11717"
+	in.Env = []string{"http_proxy=http://127.0.0.1:1080", "NO_PROXY=1"}
+	if err := config.WriteShellConfig(path, in); err != nil {
+		t.Fatalf("WriteShellConfig: %v", err)
+	}
+	out, err := config.LoadShell(path)
+	if err != nil {
+		t.Fatalf("LoadShell: %v", err)
+	}
+	if got, want := strings.Join(out.Env, ","), "NO_PROXY=1,http_proxy=http://127.0.0.1:1080"; got != want {
+		t.Fatalf("env = %q, want %q", got, want)
+	}
+}
+
+func TestGatewayEnvForms(t *testing.T) {
+	enginePath := fakeExecutable(t)
+	// [engine.env] as a table, [upstream.env] as a table, then a second file
+	// with the list form init writes.
+	tests := []struct {
+		name, engineEnv, upstreamEnv string
+	}{
+		{"table", "[engine.env]\nLD_LIBRARY_PATH = \"/opt/lib\"", "[upstream.env]\nhttp_proxy = \"http://127.0.0.1:1080\""},
+		{"list", "env = [\"LD_LIBRARY_PATH=/opt/lib\", \"PORT=1\"]", "env = [\"http_proxy=http://127.0.0.1:1080\"]"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := writeTemp(t, "gateway.toml", fmt.Sprintf(`
+listen = "0.0.0.0:11717"
+
+[engine]
+path = %q
+type = "pikafish"
+%s
+
+[upstream]
+url = "ws://boss:11717"
+mode = "provider"
+%s
+`, enginePath, tt.engineEnv, tt.upstreamEnv))
+			cfg, err := config.LoadGateway(path)
+			if err != nil {
+				t.Fatalf("LoadGateway: %v", err)
+			}
+			if len(cfg.Engine.Env) == 0 || !strings.HasPrefix(cfg.Engine.Env[0], "LD_LIBRARY_PATH=/opt/lib") {
+				t.Fatalf("engine env = %q", cfg.Engine.Env)
+			}
+			if len(cfg.Upstream.Env) != 1 || cfg.Upstream.Env[0] != "http_proxy=http://127.0.0.1:1080" {
+				t.Fatalf("upstream env = %q", cfg.Upstream.Env)
+			}
+		})
+	}
+}
+
+func TestGatewayRejectsNonStringEnv(t *testing.T) {
+	enginePath := fakeExecutable(t)
+	path := writeTemp(t, "gateway.toml", fmt.Sprintf(`
+[engine]
+path = %q
+[engine.env]
+PORT = 1
+`, enginePath))
+	if _, err := config.LoadGateway(path); err == nil || !strings.Contains(err.Error(), "must be a string") {
+		t.Fatalf("LoadGateway accepted a non-string env: %v", err)
+	}
+}
+
 func TestWriteGatewayConfigRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "gateway.toml")
@@ -199,8 +269,10 @@ func TestWriteGatewayConfigRoundTrip(t *testing.T) {
 		MaxSessions:  4,
 		ReadyTimeout: 20 * time.Second,
 		Options:      map[string]string{"Threads": "8"},
+		Env:          []string{"LD_LIBRARY_PATH=/opt/lib"},
 	}
-	in.Upstream = gateway.UpstreamConfig{URL: "http://boss:11717", Token: "up", Mode: "provider", NodeID: "compute-1", Interval: 15 * time.Second}
+	in.Upstream = gateway.UpstreamConfig{URL: "http://boss:11717", Token: "up", Mode: "provider", NodeID: "compute-1", Interval: 15 * time.Second,
+		Env: []string{"http_proxy=http://127.0.0.1:1080"}}
 	in.Backends = []gateway.BackendConfig{{Addr: "peer:11717", EngineType: "stockfish"}}
 	if err := config.WriteGatewayConfig(path, in); err != nil {
 		t.Fatalf("WriteGatewayConfig: %v", err)
@@ -227,6 +299,12 @@ func TestWriteGatewayConfigRoundTrip(t *testing.T) {
 	}
 	if len(out.Backends) != 1 || out.Backends[0].Addr != "peer:11717" {
 		t.Fatalf("backends mismatch: %+v", out.Backends)
+	}
+	if len(out.Engine.Env) != 1 || out.Engine.Env[0] != "LD_LIBRARY_PATH=/opt/lib" {
+		t.Fatalf("engine env mismatch: %q", out.Engine.Env)
+	}
+	if len(out.Upstream.Env) != 1 || out.Upstream.Env[0] != "http_proxy=http://127.0.0.1:1080" {
+		t.Fatalf("upstream env mismatch: %q", out.Upstream.Env)
 	}
 }
 

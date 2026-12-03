@@ -243,3 +243,53 @@ func contains(lines []string, want string) bool {
 	}
 	return false
 }
+
+// TestShellFlushesSearchBeforeQuitOnPipe covers the documented piped
+// invocation `printf 'uci\n...\ngo depth N\nquit\n' | uci_shell`: quit arrives
+// while the search is still running, and its answer must not be discarded.
+func TestShellFlushesSearchBeforeQuitOnPipe(t *testing.T) {
+	gwAddr, stopGW := startGatewayAt(t, "127.0.0.1:0")
+	defer stopGW()
+
+	p := runShell(t, gwAddr)
+	write(t, p, "uci")
+	if _, ok := testutil.WaitLine(p.out, 5*time.Second, uci.IsUCIOK); !ok {
+		t.Fatal("no uciok")
+	}
+	write(t, p, "position startpos moves g1f3")
+	write(t, p, "go depth 1")
+	write(t, p, "quit")
+
+	got, ok := testutil.CollectUntil(p.out, 10*time.Second, uci.IsBestMove)
+	if !ok {
+		t.Fatalf("search result discarded on quit: %q", got)
+	}
+	select {
+	case <-p.done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("shell did not exit after quit")
+	}
+}
+
+// TestShellQuitWithoutSearchIsPrompt guards the other side: draining on quit
+// must not make a plain quit wait for a search that is not there.
+func TestShellQuitWithoutSearchIsPrompt(t *testing.T) {
+	gwAddr, stopGW := startGatewayAt(t, "127.0.0.1:0")
+	defer stopGW()
+
+	p := runShell(t, gwAddr)
+	write(t, p, "uci")
+	if _, ok := testutil.WaitLine(p.out, 5*time.Second, uci.IsUCIOK); !ok {
+		t.Fatal("no uciok")
+	}
+	start := time.Now()
+	write(t, p, "quit")
+	select {
+	case <-p.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("quit with no search in flight did not exit")
+	}
+	if d := time.Since(start); d > 3*time.Second {
+		t.Fatalf("quit took %s", d)
+	}
+}

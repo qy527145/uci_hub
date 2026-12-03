@@ -76,3 +76,45 @@ func TestDialFailure(t *testing.T) {
 		t.Fatal("expected dial error")
 	}
 }
+
+// TestDialLoopbackIgnoresProxy proves the proxy env cannot capture a link to a
+// gateway on this machine: with a dead http_proxy set, a loopback dial must
+// still reach the local WS server rather than fail through the proxy.
+func TestDialLoopbackIgnoresProxy(t *testing.T) {
+	t.Setenv("http_proxy", "http://127.0.0.1:1")
+	t.Setenv("HTTP_PROXY", "http://127.0.0.1:1")
+	ln, err := (transport.WS{}).Listen("127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+	go func() {
+		c, err := ln.Accept()
+		if err == nil {
+			defer c.Close()
+			m, err := c.ReadMessage()
+			if err == nil {
+				_ = c.WriteMessage(m)
+			}
+		}
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	conn, err := (transport.WS{}).Dial(ctx, ln.Addr().String())
+	if err != nil {
+		t.Fatalf("loopback dial went through the proxy: %v", err)
+	}
+	defer conn.Close()
+	msg := protocol.MustJSON(protocol.TypePing, struct{}{})
+	if err := conn.WriteMessage(msg); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	got, err := conn.ReadMessage()
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if got.Type != protocol.TypePing {
+		t.Fatalf("echo type = %q", got.Type)
+	}
+}
