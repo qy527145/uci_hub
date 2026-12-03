@@ -58,7 +58,7 @@ Without flags, the shell reads the config written by 'uci_shell init'
 legacy <UserConfigDir>/uci_hub/shell.toml),
 so a chess GUI can load the binary with no arguments.
 
-  --addr accepts host:port or ws://host:port[/ucinet].
+  --addr accepts host:port or ws://host:port (path optional).
   -e sets an environment variable for this shell (repeatable). -e KEY=VALUE
      passes the value literally; a bare -e KEY copies $KEY from the caller.
      In init, -e entries are merged into the [env] table of the config.

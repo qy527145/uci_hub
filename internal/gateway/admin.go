@@ -421,7 +421,7 @@ func (g *Server) apiGuide(rw http.ResponseWriter, r *http.Request) {
 		scheme = "wss"
 	}
 	host := r.Host
-	wsURL := scheme + "://" + host + transport.DefaultWSPath
+	wsURL := scheme + "://" + host + transport.ClientWSPath
 	engine := g.LocalEngine()
 	writeJSON(rw, http.StatusOK, map[string]any{
 		"ws_url":      wsURL,

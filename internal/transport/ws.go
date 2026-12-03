@@ -23,9 +23,17 @@ import (
 	"uci_hub/internal/protocol"
 )
 
-// DefaultWSPath is the HTTP path the uci_net WS endpoint is served on so that
-// a single port can carry both the web UI and the protocol.
+// DefaultWSPath is the legacy uci_net path, still served so older shells and
+// tools keep working.
 const DefaultWSPath = "/ucinet"
+
+// ClientWSPath is the endpoint a shell dials. A Gateway registers both it and
+// DefaultWSPath (for older clients). It is spelled differently on purpose:
+// the console page served on "/" prints a command naming /ucinet, and some
+// clients fetch every URL they see, so a browser request can reach the same
+// listener as a real shell. A distinct path makes the two easy to tell apart
+// in logs and rules; the shared-port handler still serves both.
+const ClientWSPath = "/uci_net"
 
 // WS is the WebSocket Transport. Dial accepts "ws://host:port[/path]";
 // Listen starts a standalone HTTP server.
@@ -39,7 +47,7 @@ func (w WS) wsPath() string {
 	if w.Path != "" {
 		return w.Path
 	}
-	return DefaultWSPath
+	return ClientWSPath
 }
 
 // Dial opens a WebSocket connection to addr.
@@ -250,6 +258,28 @@ func isLoopbackHost(host string) bool {
 }
 
 // buildWSURL ensures addr is a ws:// / wss:// URL with a path.
+// WithPath returns addr with the given uci_net path, replacing any bare host
+// or explicitly dialed endpoint with ClientWSPath.
+func WithPath(addr, path string) string {
+	if !strings.Contains(addr, "://") {
+		addr = "ws://" + addr
+	}
+	base := strings.TrimSuffix(addr, "/")
+	if i := strings.Index(base, "://"); i >= 0 {
+		if rest := base[i+3:]; !strings.Contains(rest, "/") {
+			return base + path
+		}
+	}
+	// An explicit path (e.g. the printed /ucinet) is rewritten to the client
+	// endpoint so the shell never shares a URL that others may fetch.
+	scheme, rest, _ := strings.Cut(base, "://")
+	hostAndPath := rest
+	if j := strings.Index(hostAndPath, "/"); j >= 0 {
+		hostAndPath = hostAndPath[:j]
+	}
+	return scheme + "://" + hostAndPath + path
+}
+
 func buildWSURL(addr, defaultPath string) string {
 	if !strings.Contains(addr, "://") {
 		addr = "ws://" + addr

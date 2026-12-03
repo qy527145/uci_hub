@@ -703,7 +703,11 @@ func (r *runner) connectLoop(ctx context.Context) {
 
 func (r *runner) connectOnce(ctx context.Context) (*remote.Client, error) {
 	trans := transportForAddr(r.cfg.Addr)
-	client, err := remote.Dial(ctx, trans, r.cfg.Addr, remote.Config{
+	// The shell dials its own endpoint, not the one printed in the console's
+	// guide: that URL shows up in logs and bookmarks and is often fetched, and
+	// a client session must not be shared with whatever fetched it.
+	addr := transport.WithPath(r.cfg.Addr, transport.ClientWSPath)
+	client, err := remote.Dial(ctx, trans, addr, remote.Config{
 		Client:       "shell",
 		Token:        r.cfg.Token,
 		PingInterval: r.cfg.PingInterval,

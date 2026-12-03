@@ -98,9 +98,12 @@ func wsConnIter(l *transport.WSListener) <-chan transport.Conn {
 // httpServer builds the mux: WS endpoint, admin API, dashboard.
 func (g *Server) httpServer(wl *transport.WSListener) *http.Server {
 	mux := http.NewServeMux()
-	mux.HandleFunc(transport.DefaultWSPath, func(rw http.ResponseWriter, r *http.Request) {
+	accept := func(rw http.ResponseWriter, r *http.Request) {
 		transport.AcceptWS(rw, r, wl)
-	})
+	}
+	mux.HandleFunc(transport.ClientWSPath, accept)
+	// Older shells and tools dial /ucinet; keep it alive for them.
+	mux.HandleFunc(transport.DefaultWSPath, accept)
 	g.registerAdminRoutes(mux)
 	// Client binaries for the onboarding page: served from ./downloads (or
 	// $UCI_HUB_DOWNLOADS) when present; absent files just 404.
