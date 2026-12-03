@@ -23,6 +23,7 @@ export default function Overview({ status }: { status: Status | null }) {
   }
 
   const s = status
+  const initCmd = s?.init_cmd
   const attached = s?.sessions.filter((x) => x.attached).length ?? 0
   const available = s?.backends.filter((b) => b.available).length ?? 0
   const wsURL = typeof location !== 'undefined' ? `ws://${location.host}/ucinet` : 'ws://HOST/ucinet'
@@ -64,6 +65,40 @@ export default function Overview({ status }: { status: Status | null }) {
         <p style={{ fontSize: '0.74rem', color: 'var(--slate)', marginTop: 8 }}>
           WebSocket 与 Web 控制台共享同一端口；地址可省略协议前缀，<code style={{ fontFamily: 'var(--mono)' }}>HOST:11717</code> 会按 <code style={{ fontFamily: 'var(--mono)' }}>ws://</code> 处理。
         </p>
+
+        <div style={{ marginTop: 18, paddingTop: 16, borderTop: '1px solid var(--line)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+            <div>
+              <div style={{ fontSize: '0.82rem', color: 'var(--ivory)' }}>一次性 init：GUI 不能传参数时用</div>
+              <div style={{ fontSize: '0.74rem', color: 'var(--slate)', marginTop: 4 }}>
+                先运行 init 把地址和令牌写入二进制同级的 <code style={{ fontFamily: 'var(--mono)' }}>shell.toml</code>，之后在 GUI 里直接选择 uci_shell 即可，启动时自动读取。
+              </div>
+            </div>
+            {initCmd && (
+              <Button onClick={() => copy(initCmd)}>{code === 'copied' ? '已复制' : '复制 init 命令'}</Button>
+            )}
+          </div>
+          <pre
+            style={{
+              marginTop: 10,
+              background: 'var(--ink-0)',
+              border: '1px solid var(--line)',
+              borderRadius: 'var(--r-md)',
+              padding: '12px 14px',
+              fontFamily: 'var(--mono)',
+              fontSize: '0.78rem',
+              color: 'var(--brass-hi)',
+              overflowX: 'auto',
+            }}
+          >
+            <code>{initCmd ?? `./uci_shell init --addr ${wsURL}`}</code>
+          </pre>
+          {initCmd && (
+            <p style={{ fontSize: '0.74rem', color: 'var(--slate)', marginTop: 8 }}>
+              之后不带参数运行 <code style={{ fontFamily: 'var(--mono)' }}>./uci_shell</code>（Windows 为 <code style={{ fontFamily: 'var(--mono)' }}>uci_shell.exe</code>），或在 GUI 的「添加引擎」里直接选这个可执行文件、参数留空。
+            </p>
+          )}
+        </div>
       </Card>
 
       <Card title="在线会话" subtitle="按最近活跃排序">

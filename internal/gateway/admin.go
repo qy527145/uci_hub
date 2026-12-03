@@ -419,11 +419,24 @@ func (g *Server) apiGuide(rw http.ResponseWriter, r *http.Request) {
 			"linux":   "./uci_shell --addr " + wsURL,
 			"windows": "uci_shell.exe --addr " + wsURL,
 		},
-		"init_cmd":     "./uci_shell init --addr " + wsURL,
+		// init writes shell.toml beside the binary; the GUI can then load the
+		// binary with no arguments. Token is left as a placeholder, as it is
+		// in the other guide commands.
+		"init_cmd": "./uci_shell init --addr " + wsURL + tokenPlaceholder(g.cfg.Token),
+		"run_cmd":  "./uci_shell",
 		"version":      protocolVersion(),
 		"downloads":    listDownloads("uci_shell"),
 		"reservations": []string{"billing", "tenants"},
 	})
+}
+
+// tokenPlaceholder returns " --token YOUR_TOKEN" when the gateway requires a
+// bearer token, and "" otherwise.
+func tokenPlaceholder(token string) string {
+	if token == "" {
+		return ""
+	}
+	return " --token YOUR_TOKEN"
 }
 
 // apiServerGuide returns everything needed to attach another machine to this

@@ -62,6 +62,7 @@ export interface Guide {
   shell_cmds: Record<string, string>
   version: string
   init_cmd?: string
+  run_cmd?: string
   downloads?: string[]
 }
 
