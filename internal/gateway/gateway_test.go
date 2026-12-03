@@ -598,3 +598,17 @@ func TestGatewayForwardsEngineStderr(t *testing.T) {
 		t.Fatal("only the first stderr line arrived")
 	}
 }
+
+// TestGatewaySpawnsEngineBeforeFirstCommand pins the eager spawn: a client that
+// only connects should already have an engine, so the first search does not pay
+// for NNUE loading, Hash allocation and thread setup after the user waited.
+func TestGatewaySpawnsEngineBeforeFirstCommand(t *testing.T) {
+	pidFile := filepath.Join(t.TempDir(), "pids")
+	gwAddr, stopGW := startEngineGateway(t, testutil.FakeEngine(t), "FAKE_ENGINE_PIDFILE="+pidFile)
+	defer stopGW()
+
+	dial(t, gwAddr) // connect only, no command
+	if !testutil.WaitFor(t, 5*time.Second, func() bool { return testutil.CountLines(pidFile) == 1 }) {
+		t.Fatalf("engine not started on connect: %d", testutil.CountLines(pidFile))
+	}
+}

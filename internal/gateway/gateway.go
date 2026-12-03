@@ -352,6 +352,18 @@ func (g *Server) handleConn(ctx context.Context, conn transport.Conn) (transferr
 	}
 
 	cur := newSession(g, sessionID, conn, hello.EngineType, hello.Hops, hello.Client == "probe")
+	// Start the backend now instead of on the first command. Spawning a local
+	// engine means loading NNUE, allocating Hash and sizing the thread pool —
+	// seconds with realistic options — and doing that lazily puts the whole
+	// cost on the client's first `go`/`bench`, long after it connected. Health
+	// probes are skipped: they are short-lived and must not spawn engines.
+	if !cur.probe {
+		go func() {
+			if err := cur.ensureBackend(ctx); err != nil {
+				g.log.Debug("gateway: eager backend failed", "session", cur.id, "err", err)
+			}
+		}()
+	}
 	defer func() {
 		if cur != nil {
 			cur.detach(conn)
