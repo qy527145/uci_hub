@@ -173,20 +173,17 @@ func TestAdminEngineEditWithoutToken(t *testing.T) {
 	if code := put(eng); code != http.StatusOK {
 		t.Fatalf("enable without token = %d, want 200", code)
 	}
+	var on []gateway.BackendStatus
 	waitRows(t, base, func(l []gateway.BackendStatus) bool {
 		return len(l) == 1 && !l[0].Disabled && l[0].Available
-	}, &list)
-	if len(list) != 1 || list[0].Disabled || !list[0].Available || list[0].Name != "box-1" {
-		deadline := time.Now().Add(3 * time.Second)
-		for len(list) > 1 && time.Now().Before(deadline) {
-			time.Sleep(20 * time.Millisecond)
-			getJSON(t, base+"/api/backends", &list)
-		}
-		t.Fatalf("re-enabled local backend = %+v", list)
+	}, &on)
+	if len(on) != 1 || on[0].Disabled || !on[0].Available || on[0].Name != "box-1" {
+		t.Fatalf("re-enabled local backend = %+v", on)
 	}
-	getJSON(t, base+"/api/engine", &eng)
-	if eng.LastPath != "" {
-		t.Fatalf("enabled engine still remembers last_path: %+v", eng)
+	var engOn gateway.EngineConfig
+	getJSON(t, base+"/api/engine", &engOn)
+	if engOn.LastPath != "" {
+		t.Fatalf("enabled engine still remembers last_path: %+v", engOn)
 	}
 
 	stop()

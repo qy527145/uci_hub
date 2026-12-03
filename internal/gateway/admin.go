@@ -82,6 +82,7 @@ func (g *Server) loadState(path string) {
 		if err := engine.normalize(); err != nil {
 			g.log.Warn("gateway: bad engine in state file, keeping config", "err", err)
 		} else {
+			engine.LastPath = ""
 			g.mu.Lock()
 			g.rebuildLocalLocked(engine)
 			g.mu.Unlock()

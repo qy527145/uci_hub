@@ -233,7 +233,7 @@ func (g *Server) rebuildLocalLocked(cfg EngineConfig) {
 	// when the engine is switched on.
 	local.healthy = cfg.Enabled()
 	local.failures, local.lastError = 0, ""
-	local.cfg.Name = cfg.Name
+	local.cfg.Name = displayName(cfg.Name)
 	local.cfg.EngineType = cfg.Type
 	local.cfg.MaxSessions = cfg.MaxSessions
 	local.mu.Unlock()
@@ -258,6 +258,15 @@ func (g *Server) dropLocalLocked(local *Backend) {
 	if g.local == local {
 		g.local = nil
 	}
+}
+
+// displayName is the label the console and status show for this Gateway's own
+// engine. An unnamed engine is "本地", so its row is never blank.
+func displayName(name string) string {
+	if name == "" {
+		return "本地"
+	}
+	return name
 }
 
 // LocalEngine returns the effective local engine config.
