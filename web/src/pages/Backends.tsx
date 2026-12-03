@@ -54,6 +54,9 @@ export default function Backends() {
   const [saving, setSaving] = useState(false)
   const [engineSaving, setEngineSaving] = useState(false)
   const [localSaving, setLocalSaving] = useState(false)
+  // The console's own view of the local engine, which outlives the empty
+  // engine response that comes back once the engine is switched off.
+  const [localSpawnable, setLocalSpawnable] = useState<boolean | null>(null)
   const [form, setForm] = useState<BackendConfig & { weightStr: string; maxStr: string }>(emptyBackend)
   const [engineForm, setEngineForm] = useState<EngineConfig>(emptyEngine)
   const toast = useToast()
@@ -62,7 +65,9 @@ export default function Backends() {
     Promise.all([api.backends.list(signal), api.engine.get(signal)])
       .then(([l, e]) => {
         setList(l)
-        setEngine(e ?? emptyEngine)
+        if (e) setEngine(e)
+        const row = l.find((b) => b.local)
+        setLocalSpawnable(row ? !row.disabled : false)
       })
       .catch((e: unknown) => {
         if (e instanceof DOMException && e.name === 'AbortError') return
@@ -159,14 +164,15 @@ export default function Backends() {
   }
 
   // The backend marked "local" is this Gateway's own engine backend: it can be
-  // switched off without losing the engine config, and switched back on.
-  const localOn = !!engine.path
+  // switched off without losing the engine config, and switched back on. While
+  // off, the path to restore lives in last_path and the row stays listed.
+  const localOn = localSpawnable
   const localBusy = engineSaving || localSaving
 
   const toggleLocal = async (on: boolean) => {
     setLocalSaving(true)
     try {
-      const saved = await api.engine.set(enginePayload(engine, on ? engine.disabled_path?.trim() || '' : ''))
+      const saved = await api.engine.set(enginePayload(engine, on ? engine.last_path?.trim() || '' : ''))
       setEngine(saved)
       toast.show(on ? '本地引擎已启用' : '本地引擎已禁用')
       load()

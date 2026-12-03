@@ -121,7 +121,6 @@ func TestAdminBackendCRUDAndPersistence(t *testing.T) {
 
 func TestAdminEngineEditWithoutToken(t *testing.T) {
 	base, stop := startAdminGateway(t, filepath.Join(t.TempDir(), "state.json"))
-	defer stop()
 	put := func(cfg gateway.EngineConfig) int {
 		t.Helper()
 		body, _ := json.Marshal(cfg)
@@ -149,26 +148,76 @@ func TestAdminEngineEditWithoutToken(t *testing.T) {
 	if len(list) != 1 || !list[0].Local || list[0].Name != "box-1" {
 		t.Fatalf("local backend not updated: %+v", list)
 	}
-	// Disabling means clearing the path; the local row goes away.
-	if code := put(gateway.EngineConfig{}); code != http.StatusOK {
+	// Disabling clears the path but keeps the config and the row, remembering
+	// the path to restore.
+	var eng gateway.EngineConfig
+	getJSON(t, base+"/api/engine", &eng)
+	eng.Path = ""
+	if code := put(eng); code != http.StatusOK {
 		t.Fatalf("disable without token = %d, want 200", code)
 	}
-	getJSON(t, base+"/api/backends", &list)
-	if len(list) != 0 {
-		t.Fatalf("local backend still listed after disable: %+v", list)
+	waitRows(t, base, func(l []gateway.BackendStatus) bool {
+		return len(l) == 1 && l[0].Local && l[0].Disabled
+	}, &list)
+	if len(list) != 1 || !list[0].Local || !list[0].Disabled || list[0].Name != "box-1" || list[0].Available {
+		t.Fatalf("disabled local backend = %+v", list)
+	}
+	getJSON(t, base+"/api/engine", &eng)
+	if eng.LastPath == "" || eng.MaxSessions != 4 {
+		t.Fatalf("disabled engine lost its config: %+v", eng)
 	}
 
+	// Switching it back on only needs the remembered path, nothing else; the
+	// stale switched-off row must disappear (poll past the console's refresh).
+	eng.Path = eng.LastPath
+	if code := put(eng); code != http.StatusOK {
+		t.Fatalf("enable without token = %d, want 200", code)
+	}
+	waitRows(t, base, func(l []gateway.BackendStatus) bool {
+		return len(l) == 1 && !l[0].Disabled && l[0].Available
+	}, &list)
+	if len(list) != 1 || list[0].Disabled || !list[0].Available || list[0].Name != "box-1" {
+		deadline := time.Now().Add(3 * time.Second)
+		for len(list) > 1 && time.Now().Before(deadline) {
+			time.Sleep(20 * time.Millisecond)
+			getJSON(t, base+"/api/backends", &list)
+		}
+		t.Fatalf("re-enabled local backend = %+v", list)
+	}
+	getJSON(t, base+"/api/engine", &eng)
+	if eng.LastPath != "" {
+		t.Fatalf("enabled engine still remembers last_path: %+v", eng)
+	}
+
+	stop()
+
 	// Once the operator does configure a token, the same edit must present it.
-	base2, stop2 := startAdminGatewayWithToken(t, "tok")
+	tokBase, stop2 := startAdminGatewayWithToken(t, "tok")
 	defer stop2()
 	body, _ := json.Marshal(gateway.EngineConfig{Path: testutil.FakeEngine(t)})
-	res, err := http.Post(base2+"/api/engine", "application/json", bytes.NewReader(body))
+	req, _ := http.NewRequest(http.MethodPut, tokBase+"/api/engine", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	res, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatalf("unauth post: %v", err)
 	}
 	res.Body.Close()
 	if res.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("engine post on token gateway without token = %d, want 401", res.StatusCode)
+	}
+}
+
+// waitRows polls /api/backends until the rows match want: route changes land
+// asynchronously for connections already in flight.
+func waitRows(t *testing.T, base string, want func([]gateway.BackendStatus) bool, list *[]gateway.BackendStatus) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		getJSON(t, base+"/api/backends", list)
+		if want(*list) {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 

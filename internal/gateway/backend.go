@@ -89,6 +89,9 @@ type Backend struct {
 	// local marks the synthetic backend backed by an engine process spawned
 	// by this Gateway. It is never persisted.
 	local bool
+	// disabled marks a local backend the operator switched off from the
+	// console: it keeps its config and address but never takes sessions.
+	disabled bool
 	// provider marks a backend made of inbound connections a compute Gateway
 	// dialed in with. It holds a pool of pre-negotiated links, is dropped when
 	// the last one closes, and is never persisted.
@@ -118,7 +121,19 @@ func newBackend(cfg BackendConfig) *Backend {
 }
 
 // Local reports whether this backend spawns engines in-process.
-func (b *Backend) Local() bool { return b.local }
+func (b *Backend) Local() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.local || b.disabled
+}
+
+// Disabled reports whether this is a local engine switched off from the
+// console. It stays listed so it can be switched back on.
+func (b *Backend) Disabled() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.disabled
+}
 
 // Provider reports whether this backend is fed by inbound provider links.
 func (b *Backend) Provider() bool { return b.provider }
@@ -158,6 +173,9 @@ func (b *Backend) Available() bool {
 }
 
 func (b *Backend) availableLocked() bool {
+	if b.disabled {
+		return false
+	}
 	if b.cfg.MaxSessions > 0 && b.sessions >= b.cfg.MaxSessions {
 		return false
 	}
@@ -173,14 +191,14 @@ func (b *Backend) availableLocked() bool {
 func (b *Backend) Healthy() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.local || b.healthy
+	return b.local || b.disabled || b.healthy
 }
 
 // HealthState returns a snapshot for the admin API.
 func (b *Backend) HealthState() (healthy bool, lastProbe time.Time, lastError string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.local || b.healthy, b.lastProbe, b.lastError
+	return b.local || b.disabled || b.healthy, b.lastProbe, b.lastError
 }
 
 // NeedsProbe reports whether the backend is due for another probe.
@@ -189,7 +207,7 @@ func (b *Backend) NeedsProbe(interval time.Duration) bool {
 	defer b.mu.Unlock()
 	// Provider backends are inbound links; liveness is the link itself, not a
 	// handshake the hub performs.
-	if b.local || b.provider {
+	if b.local || b.disabled || b.provider {
 		return false
 	}
 	return b.lastProbe.IsZero() || time.Since(b.lastProbe) >= interval
@@ -381,6 +399,9 @@ func newProviderBackend(nodeID, engineType string, capacity int) *Backend {
 		capacity = 256
 	}
 	b := newBackend(BackendConfig{
+		// The node ID doubles as the display label; an operator who wants
+		// another one adds the same provider statically with a Name.
+		Name:        nodeID,
 		Addr:        nodeID,
 		EngineType:  engineType,
 		MaxSessions: capacity,

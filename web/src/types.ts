@@ -13,6 +13,7 @@ export interface BackendStatus {
   sessions: number
   available: boolean
   local?: boolean
+  disabled?: boolean
   provider?: boolean
   slots?: number
   healthy?: boolean
@@ -23,8 +24,8 @@ export interface BackendStatus {
 export interface EngineConfig {
   name?: string
   path: string
-  // Last known spawnable path while the engine is disabled from the console.
-  disabled_path?: string
+  // Last known spawnable path while the engine is switched off.
+  last_path?: string
   type?: string
   args?: string[]
   env?: string[]

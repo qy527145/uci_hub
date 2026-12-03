@@ -22,7 +22,11 @@ import (
 // compute server, a Gateway without it is a pure scheduler.
 type EngineConfig struct {
 	// Name is the display label for the console; it has no protocol meaning.
-	Name         string            `json:"name,omitempty" toml:"name"`
+	Name string `json:"name,omitempty" toml:"name"`
+	// LastPath remembers the executable after the console switches the engine
+	// off (which clears Path). Enabled clears it again, so it is only
+	// meaningful while Path is empty.
+	LastPath     string            `json:"last_path,omitempty" toml:"-"`
 	Path         string            `json:"path" toml:"path"`
 	Args         []string          `json:"args,omitempty" toml:"args"`
 	Env          []string          `json:"env,omitempty" toml:"env"`
@@ -34,6 +38,22 @@ type EngineConfig struct {
 
 // Enabled reports whether the Gateway is configured to spawn engines.
 func (e EngineConfig) Enabled() bool { return e.Path != "" }
+
+// normalizeLastPath keeps the remembered path honest after edits: a real Path
+// clears it, and a disabled engine with no remembered path (e.g. an older state
+// file) falls back to the one it was running with.
+func (e *EngineConfig) normalizeLastPath(prev EngineConfig) {
+	if e.Enabled() {
+		e.LastPath = ""
+		return
+	}
+	if e.LastPath == "" {
+		e.LastPath = prev.LastPath
+	}
+	if e.LastPath == "" && prev.Enabled() {
+		e.LastPath = prev.Path
+	}
+}
 
 // normalize fills defaults and validates the executable.
 func (e *EngineConfig) normalize() error {

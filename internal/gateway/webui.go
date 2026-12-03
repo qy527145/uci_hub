@@ -170,6 +170,7 @@ type BackendStatus struct {
 	Sessions   int    `json:"sessions"`
 	Available  bool   `json:"available"`
 	Local      bool   `json:"local,omitempty"`
+	Disabled   bool   `json:"disabled,omitempty"`
 	Provider   bool   `json:"provider,omitempty"`
 	Slots      int    `json:"slots,omitempty"`
 	Healthy    bool   `json:"healthy"`
@@ -212,6 +213,7 @@ func (g *Server) statusSnapshot() StatusSnapshot {
 			Sessions:   b.Load(),
 			Available:  b.Available(),
 			Local:      b.Local(),
+			Disabled:   b.Disabled(),
 			Provider:   b.Provider(),
 			Slots:      b.SlotCount(),
 			Healthy:    healthy,

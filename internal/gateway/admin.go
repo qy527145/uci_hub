@@ -20,6 +20,10 @@ type AdminConfig struct {
 	Backends []BackendConfig `json:"backends"`
 	Policy   PolicyConfig    `json:"policy"`
 	Engine   *EngineConfig   `json:"engine,omitempty"`
+	// Disabled is set when the operator switched the console's local-engine
+	// toggle off. Engine then holds the config to restore (including the
+	// remembered Path), so no re-configuration is needed on switch-on.
+	Disabled bool `json:"engine_disabled,omitempty"`
 }
 
 // loadState merges a previously saved state file into the config.
@@ -67,7 +71,13 @@ func (g *Server) loadState(path string) {
 	if st.Policy.MaxHops > 0 {
 		g.cfg.Policy.MaxHops = st.Policy.MaxHops
 	}
-	if st.Engine != nil {
+	if st.Engine != nil && st.Disabled {
+		// Keep the remembered config around, but do not spawn it.
+		engine := *st.Engine
+		g.mu.Lock()
+		g.engine, g.local = engine, nil
+		g.mu.Unlock()
+	} else if st.Engine != nil {
 		engine := *st.Engine
 		if err := engine.normalize(); err != nil {
 			g.log.Warn("gateway: bad engine in state file, keeping config", "err", err)
@@ -95,14 +105,18 @@ func (g *Server) saveState() {
 		Policy:   g.cfg.Policy,
 	}
 	for _, b := range g.backends {
-		if b.local || b.provider {
+		if b.Local() || b.Provider() {
 			continue
 		}
 		st.Backends = append(st.Backends, b.cfg)
 	}
-	if g.engine.Enabled() {
+	// A switched-off engine is saved together with the path to restore (the
+	// toggle clears Path but keeps LastPath), so a restart neither spawns it
+	// nor loses the operator's setup.
+	if g.engine.Enabled() || g.engine.LastPath != "" {
 		engine := g.engine
 		st.Engine = &engine
+		st.Disabled = g.engine.LastPath != ""
 	}
 	g.mu.Unlock()
 	data, err := json.MarshalIndent(st, "", "  ")
@@ -296,6 +310,7 @@ func (g *Server) apiBackends(rw http.ResponseWriter, r *http.Request) {
 		list := make([]BackendStatus, 0, len(g.backends))
 		for _, b := range g.backends {
 			healthy, lastProbe, lastErr := b.HealthState()
+
 			entry := BackendStatus{
 				Addr:       b.Addr(),
 				Name:       b.Name(),
@@ -303,6 +318,7 @@ func (g *Server) apiBackends(rw http.ResponseWriter, r *http.Request) {
 				Sessions:   b.Load(),
 				Available:  b.Available(),
 				Local:      b.Local(),
+				Disabled:   b.Disabled(),
 				Provider:   b.Provider(),
 				Slots:      b.SlotCount(),
 				Healthy:    healthy,

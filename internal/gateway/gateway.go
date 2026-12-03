@@ -198,28 +198,66 @@ func (g *Server) rebuildLocal() {
 	g.rebuildLocalLocked(g.engine)
 }
 
+// rebuildLocalLocked makes the synthetic local-engine backend match cfg. The
+// backend is updated in place so pointers handed out earlier (schedulers,
+// status snapshots) keep seeing the current row.
 func (g *Server) rebuildLocalLocked(cfg EngineConfig) {
-	kept := g.backends[:0]
+
+	cfg.normalizeLastPath(g.engine)
+	g.engine = cfg
+	configured := cfg.Enabled() || cfg.LastPath != "" || cfg.Name != "" || len(cfg.Args) > 0 || len(cfg.Env) > 0 || len(cfg.Options) > 0
+
+	local := g.local
+	if local == nil {
+		for _, b := range g.backends {
+			if b.Local() {
+				local = b
+				break
+			}
+		}
+	}
+	if !configured {
+		if local != nil {
+			g.dropLocalLocked(local)
+		}
+		g.engine = EngineConfig{}
+		return
+	}
+	if local == nil {
+		local = newBackend(BackendConfig{Addr: "local"})
+		g.backends = append(g.backends, local)
+	}
+	local.mu.Lock()
+	local.local, local.disabled = cfg.Enabled(), !cfg.Enabled()
+	// The synthetic local row is never health-probed; it is usable exactly
+	// when the engine is switched on.
+	local.healthy = cfg.Enabled()
+	local.failures, local.lastError = 0, ""
+	local.cfg.Name = cfg.Name
+	local.cfg.EngineType = cfg.Type
+	local.cfg.MaxSessions = cfg.MaxSessions
+	local.mu.Unlock()
+	// Switch-on and switch-off keep the same row, so a stale row can never be
+	// listed twice; g.local is the row a session actually spawns on.
+	if cfg.Enabled() {
+		g.local = local
+	} else {
+		g.local = nil
+	}
+}
+
+// dropLocalLocked removes one local row from the backend list.
+func (g *Server) dropLocalLocked(local *Backend) {
+	kept := make([]*Backend, 0, len(g.backends))
 	for _, b := range g.backends {
-		if !b.local {
+		if b != local {
 			kept = append(kept, b)
 		}
 	}
 	g.backends = kept
-	g.engine = cfg
-	g.local = nil
-	if !cfg.Enabled() {
-		return
+	if g.local == local {
+		g.local = nil
 	}
-	b := newBackend(BackendConfig{
-		Name:        cfg.Name,
-		Addr:        "local",
-		EngineType:  cfg.Type,
-		MaxSessions: cfg.MaxSessions,
-	})
-	b.local = true
-	g.local = b
-	g.backends = append(g.backends, b)
 }
 
 // LocalEngine returns the effective local engine config.
@@ -494,7 +532,7 @@ func (g *Server) dial(ctx context.Context, b *Backend, engineType string, hops i
 		}
 		return &backendSession{backend: b, client: ep}, nil
 	}
-	if b.local {
+	if b.Local() {
 		client, err := g.spawnLocal(g.LocalEngine())
 		if err != nil {
 			return nil, err
