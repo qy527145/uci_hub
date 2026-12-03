@@ -42,18 +42,17 @@ func (u *sessionUsage) output(line string) {
 	}
 }
 
-func (u *sessionUsage) report(sessionID, engineType string, now time.Time) protocol.Usage {
+func (u *sessionUsage) report(sessionID string, now time.Time) protocol.Usage {
 	search := u.searchMS
 	if !u.goStarted.IsZero() {
 		search += time.Since(u.goStarted).Milliseconds()
 	}
 	return protocol.Usage{
-		GoCount:    u.goCount,
-		BestMoves:  u.bestMoves,
-		SearchMS:   search,
-		SessionMS:  now.Sub(u.createdAt).Milliseconds(),
-		SessionID:  sessionID,
-		EngineType: engineType,
+		GoCount:   u.goCount,
+		BestMoves: u.bestMoves,
+		SearchMS:  search,
+		SessionMS: now.Sub(u.createdAt).Milliseconds(),
+		SessionID: sessionID,
 	}
 }
 

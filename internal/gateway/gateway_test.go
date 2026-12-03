@@ -39,7 +39,6 @@ func startEngineGateway(t *testing.T, enginePath string, extraEnv ...string) (st
 	cfg := gateway.DefaultConfig()
 	cfg.Engine = gateway.EngineConfig{
 		Path:         enginePath,
-		Type:         "fakefish",
 		MaxSessions:  8,
 		Env:          extraEnv,
 		ReadyTimeout: 5 * time.Second,
@@ -60,7 +59,7 @@ func fullOf(t *testing.T, addr string) int {
 func TestWelcomeReportsWaitingConsumers(t *testing.T) {
 	cfg := gateway.DefaultConfig()
 	cfg.Listen = "127.0.0.1:0"
-	cfg.Engine = gateway.EngineConfig{Path: testutil.FakeEngine(t), Type: "fakefish", MaxSessions: 2, ReadyTimeout: 5 * time.Second}
+	cfg.Engine = gateway.EngineConfig{Path: testutil.FakeEngine(t), MaxSessions: 2, ReadyTimeout: 5 * time.Second}
 	// Queue instead of failing, so the extra consumers sit waiting.
 	cfg.Policy.Allocation = "queue"
 	cfg.Policy.QueueTimeout = 5
@@ -178,8 +177,8 @@ func TestGatewayFailsOverBetweenBackends(t *testing.T) {
 	defer stop2()
 
 	gwAddr, stopGW := testutil.StartGateway(t, gatewayCfg(
-		gateway.BackendConfig{Addr: n1, EngineType: "fakefish"},
-		gateway.BackendConfig{Addr: n2, EngineType: "fakefish"},
+		gateway.BackendConfig{Addr: n1},
+		gateway.BackendConfig{Addr: n2},
 	))
 	defer stopGW()
 
@@ -214,7 +213,7 @@ func TestGatewayFailsOverBetweenBackends(t *testing.T) {
 func TestGatewayBillingRecordsUsage(t *testing.T) {
 	usageFile := filepath.Join(t.TempDir(), "usage.jsonl")
 	cfg := gateway.DefaultConfig()
-	cfg.Engine = gateway.EngineConfig{Path: testutil.FakeEngine(t), Type: "fakefish", MaxSessions: 8}
+	cfg.Engine = gateway.EngineConfig{Path: testutil.FakeEngine(t), MaxSessions: 8}
 	cfg.Billing = gateway.BillingConfig{Enabled: true, Metering: "duration", File: usageFile}
 	addr, stop := testutil.StartGateway(t, cfg)
 	defer stop()
@@ -250,7 +249,7 @@ func TestGatewayCascade(t *testing.T) {
 	defer stopB()
 
 	// Gateway A's backend is Gateway B: the Shell-style cascade path.
-	gwA, stopA := testutil.StartGateway(t, gatewayCfg(gateway.BackendConfig{Addr: gwB, EngineType: "fakefish"}))
+	gwA, stopA := testutil.StartGateway(t, gatewayCfg(gateway.BackendConfig{Addr: gwB}))
 	defer stopA()
 
 	c := dial(t, gwA)
@@ -276,7 +275,6 @@ func TestGatewayPoolPrewarmsBackends(t *testing.T) {
 	cfg := gateway.DefaultConfig()
 	cfg.Engine = gateway.EngineConfig{
 		Path:         testutil.FakeEngine(t),
-		Type:         "fakefish",
 		MaxSessions:  8,
 		Env:          []string{"FAKE_ENGINE_PIDFILE=" + pidFile},
 		ReadyTimeout: 5 * time.Second,
@@ -302,7 +300,7 @@ func TestGatewayPoolPrewarmsBackends(t *testing.T) {
 }
 
 func TestGatewayShellBackendSlot(t *testing.T) {
-	cfg := gatewayCfg(gateway.BackendConfig{Addr: "unused:1", EngineType: "fakefish"})
+	cfg := gatewayCfg(gateway.BackendConfig{Addr: "unused:1"})
 	// Use the fake engine as a stand-in for Shell_g: the Gateway only sees a
 	// UCI stdio process and cannot tell what is behind it.
 	cfg.Policy.ShellPath = testutil.FakeEngine(t)
@@ -393,10 +391,10 @@ func TestGatewayProbesBackends(t *testing.T) {
 
 	cfgA := gateway.DefaultConfig()
 	cfgA.Listen = listen
-	cfgA.Engine = gateway.EngineConfig{Path: enginePath, Type: "fakefish", MaxSessions: 8, ReadyTimeout: 5 * time.Second}
+	cfgA.Engine = gateway.EngineConfig{Path: enginePath, MaxSessions: 8, ReadyTimeout: 5 * time.Second}
 	_, gwA, stopA := startGatewayServer(t, cfgA)
 
-	cfgB := gatewayCfg(gateway.BackendConfig{Addr: gwA, EngineType: "fakefish"})
+	cfgB := gatewayCfg(gateway.BackendConfig{Addr: gwA})
 	cfgB.Listen = "127.0.0.1:0"
 	cfgB.Policy.HealthInterval = 1
 	srvB, gwB, stopB := startGatewayServer(t, cfgB)
@@ -454,7 +452,6 @@ func TestGatewayProviderServesCompute(t *testing.T) {
 	cfgB.Listen = "127.0.0.1:0"
 	cfgB.Engine = gateway.EngineConfig{
 		Path:         testutil.FakeEngine(t),
-		Type:         "fakefish",
 		MaxSessions:  4,
 		Env:          []string{"FAKE_ENGINE_PIDFILE=" + pidFile},
 		ReadyTimeout: 5 * time.Second,
@@ -501,7 +498,6 @@ func startProviderCompute(t *testing.T, hub, listen string, maxSessions int, pid
 	cfg.Listen = listen
 	cfg.Engine = gateway.EngineConfig{
 		Path:         testutil.FakeEngine(t),
-		Type:         "fakefish",
 		MaxSessions:  maxSessions,
 		Env:          []string{"FAKE_ENGINE_PIDFILE=" + pidFile},
 		ReadyTimeout: 5 * time.Second,

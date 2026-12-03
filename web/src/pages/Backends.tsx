@@ -3,18 +3,19 @@ import { api } from '../api'
 import { Badge, Button, Card, CapacityGrid, EmptyRow, Field, Input, Modal, Table, Td, useToast } from '../ui'
 import type { BackendConfig, BackendStatus, EngineConfig } from '../types'
 
-const emptyEngine: EngineConfig = { name: '', path: '', type: '', max_sessions: 4 }
-const emptyBackend = { name: '', addr: '', token: '', weight: 1, max_sessions: 0, weightStr: '1', maxStr: '0' }
+const emptyEngine: EngineConfig = { name: '', path: '', max_sessions: 4 }
+const emptyBackend = { name: '', addr: '', token: '', weight: 1, weightStr: '1' }
 
-// PillSwitch is the enable/disable pill used for the local engine row.
-function PillSwitch({ on, busy, onChange }: { on: boolean; busy?: boolean; onChange: (on: boolean) => void }) {
+// PillSwitch is the enable/disable pill on every backend row: the hub decides
+// for itself which compute it uses.
+function PillSwitch({ on, busy, label, onChange }: { on: boolean; busy?: boolean; label: string; onChange: (on: boolean) => void }) {
   const tone = on ? 'var(--baize)' : 'var(--slate)'
   return (
     <button
       type="button"
       role="switch"
       aria-checked={on}
-      aria-label={on ? '禁用本地引擎' : '启用本地引擎'}
+      aria-label={on ? '禁用' + label : '启用' + label}
       disabled={busy}
       onClick={() => onChange(!on)}
       style={{
@@ -51,14 +52,13 @@ export default function Backends() {
   const [engine, setEngine] = useState<EngineConfig>(emptyEngine)
   const [open, setOpen] = useState(false)
   const [engineOpen, setEngineOpen] = useState(false)
-  const [enginePathEditable, setEnginePathEditable] = useState(false)
   const [saving, setSaving] = useState(false)
   const [engineSaving, setEngineSaving] = useState(false)
-  const [localSaving, setLocalSaving] = useState(false)
+  const [toggling, setToggling] = useState<string | null>(null)
   // The console's own view of the local engine, which outlives the empty
   // engine response that comes back once the engine is switched off.
   const [localSpawnable, setLocalSpawnable] = useState(false)
-  const [form, setForm] = useState<BackendConfig & { weightStr: string; maxStr: string }>(emptyBackend)
+  const [form, setForm] = useState<BackendConfig & { weightStr: string }>(emptyBackend)
   const [engineForm, setEngineForm] = useState<EngineConfig>(emptyEngine)
   const toast = useToast()
 
@@ -98,7 +98,6 @@ export default function Backends() {
         addr: form.addr.trim(),
         token: form.token?.trim() || undefined,
         weight: Number(form.weightStr) || 1,
-        max_sessions: Number(form.maxStr) || 0,
       })
       toast.show('后端已添加')
       setOpen(false)
@@ -132,12 +131,10 @@ export default function Backends() {
     }
   }
 
-  // The spawn fields stay as configured; type is preserved so configs that set
-  // it for engine-type affinity keep working.
+  // The spawn fields stay as configured; only the path toggles on/off.
   const enginePayload = (e: EngineConfig, path: string): EngineConfig => ({
     name: e.name?.trim() || undefined,
     path,
-    type: e.type?.trim() || undefined,
     args: e.args,
     env: e.env,
     options: e.options,
@@ -182,30 +179,17 @@ export default function Backends() {
     }
   }
 
-  const openEngineFor = (path: boolean) => {
+  // The engine is configured only here, from the card above: the backend row
+  // shows state, it does not edit the engine.
+  const openEngine = () => {
     setEngineForm(dialogBase())
-    setEnginePathEditable(path)
     setEngineOpen(true)
   }
 
-  // Called from the backend row: the console edits the engine this Gateway
-  // spawns, which is the same local engine configured above.
-  const openLocalEdit = () => {
-    if (!engine.path && !engine.last_path) {
-      toast.show('本地引擎尚未配置，先在「本地引擎」卡片里设置引擎路径', 'clay')
-      return
-    }
-    // A running engine edits its path like anywhere else; a switched-off one
-    // edits its saved settings with the remembered path shown read-only.
-    openEngineFor(engine.path !== '')
-  }
-
-  const openEngine = () => openEngineFor(true)
-
-  const localBusy = engineSaving || localSaving
+  const localBusy = engineSaving || toggling !== null
 
   const toggleLocal = async (on: boolean) => {
-    setLocalSaving(true)
+    setToggling('local')
     try {
       const cur = localEngine()
       const saved = await api.engine.set(enginePayload(cur, on ? cur.path.trim() : ''))
@@ -215,7 +199,23 @@ export default function Backends() {
     } catch (e) {
       toast.show(e instanceof Error ? e.message : '切换失败', 'clay')
     } finally {
-      setLocalSaving(false)
+      setToggling(null)
+    }
+  }
+
+  // A provider node is switched by the hub alone: its capacity and liveness
+  // are declared by the compute machine, so the only choice left here is
+  // whether the hub uses it.
+  const toggleProvider = async (addr: string, on: boolean) => {
+    setToggling(addr)
+    try {
+      await api.backends.setDisabled(addr, !on)
+      toast.show(on ? '已启用 ' + addr : '已禁用 ' + addr)
+      load()
+    } catch (e) {
+      toast.show(e instanceof Error ? e.message : '切换失败', 'clay')
+    } finally {
+      setToggling(null)
     }
   }
 
@@ -276,17 +276,36 @@ export default function Backends() {
 
       <Card
         title="算力后端"
-        subtitle="静态下游，或由算力机主动拨入的 provider 节点。静态修改立即生效并持久化。"
+        subtitle="由算力机主动拨入的节点。并发上限由算力机自己声明；这里只需决定启用哪些、给多少权重。"
         actions={<Button variant="primary" onClick={() => setOpen(true)}>+ 添加后端</Button>}
       >
-        <Table headers={['名称', '地址', '来源', '并发上限', '权重', '健康', '状态', '启用', '操作']}>
+        <Table headers={['名称', '来源', '并发上限', '权重', '健康', '状态', '启用', '操作']}>
           {list.length === 0 ? (
-            <EmptyRow colSpan={9} text="尚无后端 — 配置本地引擎，或添加另一台 Gateway" />
+            <EmptyRow colSpan={8} text="尚无后端 — 配置本地引擎，或去「服务端接入」让算力机拨入" />
           ) : (
             list.map((b) => (
               <tr key={b.addr}>
-                <Td>{b.local ? b.name || '本地' : b.name || '—'}</Td>
-                <Td mono>{b.addr}</Td>
+                {/* The address is an implementation detail for a provider node
+                    (a derived node id) and a literal "local" for the engine
+                    this Gateway spawns, so the name carries the row and the
+                    address only appears where it is still an identity: a
+                    statically configured downstream. */}
+                <Td>
+                  {b.local ? (
+                    b.name || '本地'
+                  ) : b.provider ? (
+                    b.name || b.addr
+                  ) : (
+                    <div style={{ display: 'grid', gap: 2 }}>
+                      <span>{b.name || b.addr}</span>
+                      {b.name && (
+                        <span style={{ fontFamily: 'var(--mono)', fontSize: '0.68rem', color: 'var(--slate)' }}>
+                          {b.addr}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </Td>
                 <Td>
                   {b.local ? (
                     <Badge tone="brass">本地引擎</Badge>
@@ -302,7 +321,7 @@ export default function Backends() {
                 <Td mono>{b.weight ?? 1}</Td>
                 <Td>
                   {b.healthy === false ? (
-                    <Badge tone="clay" >异常</Badge>
+                    <Badge tone="clay">异常</Badge>
                   ) : b.local ? (
                     <Badge tone="baize">本地</Badge>
                   ) : (
@@ -323,30 +342,45 @@ export default function Backends() {
                   ) : b.available ? (
                     <Badge tone="baize">可用</Badge>
                   ) : (
-                    <span title={b.max_sessions ? `会话已占满 ${b.sessions}/${b.max_sessions}，新客户端会排队或等超时` : '会话已占满'}>
+                    <span
+                      title={
+                        b.max_sessions
+                          ? `会话已占满 ${b.sessions}/${b.max_sessions}，新客户端会排队或等超时`
+                          : b.provider && !b.slots
+                            ? '算力机当前没有空闲连接，客户端会排队'
+                            : '会话已占满'
+                      }
+                    >
                       <Badge tone="clay">满载</Badge>
                     </span>
                   )}
                 </Td>
                 <Td>
                   {b.local ? (
-                    <PillSwitch on={localOn} busy={localBusy} onChange={toggleLocal} />
+                    <PillSwitch on={localOn} busy={localBusy} label="本地引擎" onChange={toggleLocal} />
                   ) : (
-                    <span style={{ fontSize: '0.7rem', color: 'var(--slate)' }}>—</span>
+                    <PillSwitch
+                      on={!b.disabled}
+                      busy={toggling === b.addr}
+                      label={b.name || b.addr}
+                      onChange={(on) => toggleProvider(b.addr, on)}
+                    />
                   )}
                 </Td>
                 <Td>
-                  <div style={{ display: 'flex', gap: 6 }}>
-                    {b.local && (
-                      <Button onClick={openLocalEdit}>编辑</Button>
-                    )}
-                    <Button disabled={b.local} onClick={() => probe(b.addr)}>
-                      探活
-                    </Button>
-                    <Button variant="danger" disabled={b.local} onClick={() => remove(b.addr)}>
-                      移除
-                    </Button>
-                  </div>
+                  {/* A provider node is inbound-only: it cannot be probed by
+                      address and its row returns by itself, so the only
+                      action is the switch. */}
+                  {b.local || b.provider ? (
+                    <span style={{ fontSize: '0.7rem', color: 'var(--slate)' }}>—</span>
+                  ) : (
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <Button onClick={() => probe(b.addr)}>探活</Button>
+                      <Button variant="danger" onClick={() => remove(b.addr)}>
+                        移除
+                      </Button>
+                    </div>
+                  )}
                 </Td>
               </tr>
             ))
@@ -380,9 +414,6 @@ export default function Backends() {
               />
             </Field>
           </div>
-          <Field label="并发上限" hint="同时在用这个后端的会话数上限，0 表示不限制">
-            <Input value={form.maxStr} onChange={(e) => setForm({ ...form, maxStr: e.target.value })} inputMode="numeric" />
-          </Field>
           <Field label="访问 token（可选）">
             <Input
               type="password"
@@ -410,19 +441,13 @@ export default function Backends() {
               onChange={(e) => setEngineForm({ ...engineForm, name: e.target.value })}
             />
           </Field>
-          {enginePathEditable ? (
-            <Field label="引擎路径" hint="留空即关闭本地算力">
-              <Input
-                placeholder="/usr/local/bin/pikafish"
-                value={engineForm.path ?? ''}
-                onChange={(e) => setEngineForm({ ...engineForm, path: e.target.value })}
-              />
-            </Field>
-          ) : (
-            <Field label="引擎路径" hint="已禁用；保存后仍在禁用状态，用列表里的开关启用">
-              <Input readOnly value={engineForm.path ?? ''} style={{ opacity: 0.75 }} />
-            </Field>
-          )}
+          <Field label="引擎路径" hint="留空即关闭本地算力">
+            <Input
+              placeholder="/usr/local/bin/pikafish"
+              value={engineForm.path ?? ''}
+              onChange={(e) => setEngineForm({ ...engineForm, path: e.target.value })}
+            />
+          </Field>
           <Field label="并发上限" hint="0 表示不限制">
             <Input
               value={String(engineForm.max_sessions ?? 0)}

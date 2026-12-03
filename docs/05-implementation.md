@@ -48,7 +48,7 @@ Shell 侧：重连后先 `RESUME(last_seq)`；未命中则 `REPLAY` 本地快照
 |--------|------|
 | 生命周期 | `on_demand`（默认）/ `pool`（预热 N 个下游会话） |
 | 分配 | `exclusive`：满即报错；`queue` / `quota`：在 `queue_timeout` 内等待空位 |
-| 调度 | `round_robin` / `least_load` / `weighted` / `affinity`（按 `HELLO.engine_type` 匹配） |
+| 调度 | `round_robin` / `least_load` / `weighted` |
 | 鉴权 | 共享 token；空值即个人自建模式 |
 | 计费 | `duration` / `count`，统计 `go` 次数、`bestmove` 次数、搜索时长；写日志或 JSONL 文件 |
 | 恢复 | `resume_window`；本地引擎崩溃时由故障切换重建并重放 |
@@ -121,7 +121,7 @@ Linux `~/.config`，Windows `%AppData%`）。`init` 默认写到二进制同级�
 
 ### 拨入式算力与探活
 
-- 算力 Gateway 的 `[upstream]` 主动拨中心，`HELLO.role = "provider"` 并带 `node_id`、引擎类型和 `capacity`。中心把同一 `node_id` 的连接聚合成一个后端，每条连接就是一个空闲槽位。
+- 算力 Gateway 的 `[upstream]` 主动拨中心，`HELLO.role = "provider"` 并带 `node_id` 和 `capacity`。中心把同一 `node_id` 的连接聚合成一个后端，每条连接就是一个空闲槽位。
 - 没有 `/api/register`、没有 TTL、没有过期清理：连接断开即容量消失，算力机按退避重连。这也意味着 provider 后端不写状态文件。
 - 槽位取出后包装成 `remote.Endpoint`（`Send` 写 `UCI_IN`、`Lines` 读 `UCI_OUT`），对会话层就是普通的 `clientConn`，快照重放/计费/故障切换全部复用。
 - 探活只剩静态 `[[backends]]`：WS 握手（HELLO / WELCOME / CLOSE），`Client: "probe"`，不 spawn 引擎、不占会话槽。连续 3 次失败才标记 unhealthy。

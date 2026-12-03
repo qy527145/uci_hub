@@ -22,10 +22,9 @@ type outLine struct {
 // for the configured resume window, retaining its backend and a buffer of
 // already-produced output.
 type Session struct {
-	id       string
-	gateway  *Server
-	engineTy string
-	hops     int
+	id      string
+	gateway *Server
+	hops    int
 	// queued is set while this session waits for a backend, including the time
 	// spent in openBackend's queue, so WELCOME can say "busy" to newcomers. It
 	// is atomic because the handshake reads it without taking mu.
@@ -51,12 +50,11 @@ type Session struct {
 	openMu sync.Mutex
 }
 
-func newSession(g *Server, id string, conn transport.Conn, engineType string, hops int, probe bool) *Session {
+func newSession(g *Server, id string, conn transport.Conn, hops int, probe bool) *Session {
 	now := time.Now()
 	return &Session{
 		id:       id,
 		gateway:  g,
-		engineTy: engineType,
 		hops:     hops,
 		probe:    probe,
 		upstream: conn,
@@ -123,7 +121,7 @@ func (s *Session) ensureBackend(ctx context.Context) error {
 	}
 	s.mu.Unlock()
 
-	bs, err := s.gateway.openBackend(ctx, s.engineTy, s.hops, s.queued.Store)
+	bs, err := s.gateway.openBackend(ctx, s.hops, s.queued.Store)
 	if err != nil {
 		return err
 	}
@@ -321,7 +319,7 @@ func (s *Session) close(reason string) {
 	s.backend = nil
 	up := s.upstream
 	s.upstream = nil
-	usage := s.usage.report(s.id, s.engineTy, time.Now())
+	usage := s.usage.report(s.id, time.Now())
 	s.mu.Unlock()
 
 	if bs != nil {

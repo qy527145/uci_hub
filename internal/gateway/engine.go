@@ -30,7 +30,6 @@ type EngineConfig struct {
 	Path     string            `json:"path" toml:"path"`
 	Args     []string          `json:"args,omitempty" toml:"args"`
 	Env      []string          `json:"env,omitempty" toml:"env"`
-	Type     string            `json:"type,omitempty" toml:"type"`
 	Options  map[string]string `json:"options,omitempty" toml:"options"`
 	// Weight is relative, like a backend's, so the weighted scheduler can pick
 	// between this Gateway's own engine and the backends it dials.

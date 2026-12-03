@@ -144,14 +144,12 @@ func (g *Server) dialProvider(ctx context.Context, up UpstreamConfig) (transport
 	if err != nil {
 		return nil, err
 	}
-	engine := g.LocalEngine()
 	hello := protocol.MustJSON(protocol.TypeHello, protocol.Hello{
-		Version:    protocol.Version,
-		Client:     "gateway",
-		Role:       protocol.RoleProvider,
-		NodeID:     g.nodeID(),
-		EngineType: engine.Type,
-		Capacity:   g.desiredSlots(),
+		Version:  protocol.Version,
+		Client:   "gateway",
+		Role:     protocol.RoleProvider,
+		NodeID:   g.nodeID(),
+		Capacity: g.desiredSlots(),
 	})
 	_ = conn.SetReadDeadline(time.Now().Add(30 * time.Second))
 	if err := conn.WriteMessage(hello); err != nil {
@@ -258,7 +256,7 @@ func (g *Server) serveProviderSlot(ctx context.Context, conn transport.Conn) {
 				continue
 			}
 			if bs == nil {
-				opened, err := g.openBackend(context.Background(), g.LocalEngine().Type, 0, nil)
+				opened, err := g.openBackend(context.Background(), 0, nil)
 				if err != nil {
 					_ = sendError(conn, "compute unavailable: "+err.Error())
 					return
@@ -335,7 +333,7 @@ func (g *Server) acceptProvider(conn transport.Conn, hello protocol.Hello) bool 
 		return false
 	}
 	g.log.Info("gateway: provider slot attached",
-		"node", hello.NodeID, "engine_type", hello.EngineType, "slots", b.SlotCount())
+		"node", hello.NodeID, "slots", b.SlotCount())
 	return true
 }
 
@@ -353,10 +351,11 @@ func (g *Server) upsertProviderBackend(hello protocol.Hello) *Backend {
 			return b
 		}
 	}
-	b := newProviderBackend(hello.NodeID, hello.EngineType, hello.Capacity)
+	b := newProviderBackend(hello.NodeID, hello.Capacity)
+	b.disabled = g.providerState[hello.NodeID]
 	g.backends = append(g.backends, b)
 	g.log.Info("gateway: provider node joined",
-		"node", hello.NodeID, "engine_type", hello.EngineType, "capacity", hello.Capacity)
+		"node", hello.NodeID, "capacity", hello.Capacity)
 	return b
 }
 
@@ -372,8 +371,7 @@ func (g *Server) nodeID() string {
 		host = "gateway"
 	}
 	listen := g.cfg.Listen
-	engine := g.LocalEngine()
-	base := host + "|" + listen + "|" + engine.Type
+	base := host + "|" + listen
 	sum := sha256.Sum256([]byte(base))
 	return host + "-" + hex.EncodeToString(sum[:4])
 }

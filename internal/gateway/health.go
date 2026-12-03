@@ -78,7 +78,7 @@ func (g *Server) probeBackend(ctx context.Context, b *Backend) {
 		g.log.Debug("gateway: backend probe failed", "addr", b.cfg.Addr, "err", err)
 		return
 	}
-	b.SetAdvertised(client.Capacity(), client.EngineType())
+	b.SetAdvertised(client.Capacity())
 	_ = client.Close()
 	b.MarkProbe(true, nil)
 }

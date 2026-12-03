@@ -9,7 +9,7 @@
 #   ENGINE_URL     download URL for the engine binary (pikafish/stockfish/...)
 #   NNUE_URL       download URL for the NNUE weights (optional)
 #   ENGINE_PATH    where the engine binary will live (default: /opt/uci_hub/engine)
-#   ENGINE_NAME    engine type label reported upstream (default: pikafish)
+#   ENGINE_NAME    display name of this engine (default: pikafish)
 #   GATEWAY_BIN    local uci_gateway binary to install (skips release download)
 #   GATEWAY_URL    download URL for a uci_gateway release (optional)
 #   LISTEN         listen address (default: 0.0.0.0:11717)
@@ -101,8 +101,8 @@ say "writing $CONF_DIR/gateway.toml"
     printf 'listen = "%s"\n' "$LISTEN"
     printf 'token = "%s"\n\n' "$TOKEN"
     printf '[engine]\n'
+    printf 'name = "%s"\n' "$ENGINE_NAME"
     printf 'path = "%s"\n' "$ENGINE_PATH"
-    printf 'type = "%s"\n' "$ENGINE_NAME"
     printf 'max_sessions = %s\n\n' "$MAX_SESSIONS"
     printf '[engine.options]\n'
     printf 'Threads = "%s"\n' "$THREADS"

@@ -118,12 +118,16 @@ func (c *Config) Validate() error {
 
 // Server is a running Gateway.
 type Server struct {
-	cfg       Config
-	engine    EngineConfig
-	log       *slog.Logger
-	sched     Scheduler
-	billing   *biller
-	startedAt time.Time
+	cfg    Config
+	engine EngineConfig
+	log    *slog.Logger
+	sched  Scheduler
+	// providerState is the operator's on/off choice per provider node, keyed
+	// by node ID. It outlives the backend rows, which are rebuilt from the
+	// inbound links.
+	providerState map[string]bool
+	billing       *biller
+	startedAt     time.Time
 
 	mu        sync.Mutex
 	wsLn      *transport.WSListener
@@ -164,15 +168,16 @@ func NewWithState(cfg Config, log *slog.Logger, statePath string) (*Server, erro
 		return nil, err
 	}
 	g := &Server{
-		cfg:       cfg,
-		engine:    cfg.Engine,
-		log:       log,
-		sched:     sched,
-		billing:   newBiller(cfg.Billing, log),
-		startedAt: time.Now(),
-		session:   map[string]*Session{},
-		conns:     map[transport.Conn]struct{}{},
-		closeCh:   make(chan struct{}),
+		cfg:           cfg,
+		engine:        cfg.Engine,
+		log:           log,
+		sched:         sched,
+		providerState: map[string]bool{},
+		billing:       newBiller(cfg.Billing, log),
+		startedAt:     time.Now(),
+		session:       map[string]*Session{},
+		conns:         map[transport.Conn]struct{}{},
+		closeCh:       make(chan struct{}),
 	}
 	for _, bc := range cfg.Backends {
 		g.backends = append(g.backends, newBackend(bc))
@@ -183,7 +188,7 @@ func NewWithState(cfg Config, log *slog.Logger, statePath string) (*Server, erro
 	}
 	if cfg.Policy.Lifecycle == "pool" && cfg.Policy.PoolSize > 0 {
 		g.pool = newPool(cfg.Policy.PoolSize, func() (*backendSession, error) {
-			return g.dialBackend(context.Background(), "", 0)
+			return g.dialBackend(context.Background(), 0)
 		})
 		g.pool.start()
 	}
@@ -253,7 +258,6 @@ func (g *Server) rebuildLocalLocked(cfg EngineConfig) {
 	local.healthy = cfg.Enabled()
 	local.failures, local.lastError = 0, ""
 	local.cfg.Name = displayName(cfg.Name)
-	local.cfg.EngineType = cfg.Type
 	local.cfg.Weight = cfg.Weight
 	local.cfg.MaxSessions = cfg.MaxSessions
 	local.mu.Unlock()
@@ -385,7 +389,6 @@ func (g *Server) handleConn(ctx context.Context, conn transport.Conn) (transferr
 	welcome := protocol.MustJSON(protocol.TypeWelcome, protocol.Welcome{
 		Version:      protocol.Version,
 		Server:       "gateway",
-		EngineType:   engineCfg.Type,
 		SessionID:    sessionID,
 		AuthRequired: g.cfg.Token != "",
 		Capacity:     engineCfg.MaxSessions,
@@ -420,7 +423,7 @@ func (g *Server) handleConn(ctx context.Context, conn transport.Conn) (transferr
 		return g.acceptProvider(conn, hello)
 	}
 
-	cur := newSession(g, sessionID, conn, hello.EngineType, hello.Hops, hello.Client == "probe")
+	cur := newSession(g, sessionID, conn, hello.Hops, hello.Client == "probe")
 	// Until a backend binds, this session is waiting for compute; that is what
 	// WELCOME's full count reports to a client arriving behind it.
 	cur.queued.Store(true)
@@ -513,7 +516,7 @@ func (g *Server) handleConn(ctx context.Context, conn transport.Conn) (transferr
 
 // dialBackend picks a backend and opens a uci_net session to it. The returned
 // backendSession owns one reserved slot and must be closed.
-func (g *Server) dialBackend(ctx context.Context, engineType string, hops int) (*backendSession, error) {
+func (g *Server) dialBackend(ctx context.Context, hops int) (*backendSession, error) {
 	if g.pool != nil {
 		if bs := g.pool.take(); bs != nil {
 			return bs, nil
@@ -535,7 +538,7 @@ func (g *Server) dialBackend(ctx context.Context, engineType string, hops int) (
 				candidates = append(candidates, b)
 			}
 		}
-		b := sched.Pick(candidates, engineType)
+		b := sched.Pick(candidates)
 		if b == nil {
 			break
 		}
@@ -543,7 +546,7 @@ func (g *Server) dialBackend(ctx context.Context, engineType string, hops int) (
 			failed[b] = true
 			continue
 		}
-		bs, err := g.dial(ctx, b, engineType, hops)
+		bs, err := g.dial(ctx, b, hops)
 		if err != nil {
 			b.Release()
 			lastErr = err
@@ -558,7 +561,7 @@ func (g *Server) dialBackend(ctx context.Context, engineType string, hops int) (
 	return nil, errCapacity
 }
 
-func (g *Server) dial(ctx context.Context, b *Backend, engineType string, hops int) (*backendSession, error) {
+func (g *Server) dial(ctx context.Context, b *Backend, hops int) (*backendSession, error) {
 	if b.Provider() {
 		ep := b.takeSlot()
 		if ep == nil {
@@ -579,14 +582,14 @@ func (g *Server) dial(ctx context.Context, b *Backend, engineType string, hops i
 	dctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	client, err := remote.Dial(dctx, transport.WS{}, b.cfg.Addr, remote.Config{
-		Client:     "gateway",
-		Token:      b.cfg.Token,
-		EngineType: engineType,
-		Hops:       hops + 1,
+		Client: "gateway",
+		Token:  b.cfg.Token,
+		Hops:   hops + 1,
 	})
 	if err != nil {
 		return nil, err
 	}
+	b.SetAdvertised(client.Capacity())
 	return &backendSession{backend: b, client: client}, nil
 }
 
@@ -632,9 +635,9 @@ func (w gatewayLogWriter) Write(p []byte) (int, error) {
 // openBackend honors the allocation policy: exclusive fails immediately when
 // all backends are full; queue/quota wait up to queue_timeout.
 // setWaiting, when non-nil, is told whether this call is sitting in the queue.
-func (g *Server) openBackend(ctx context.Context, engineType string, hops int, setWaiting func(bool)) (*backendSession, error) {
+func (g *Server) openBackend(ctx context.Context, hops int, setWaiting func(bool)) (*backendSession, error) {
 	policy := g.CurrentPolicy()
-	bs, err := g.dialBackend(ctx, engineType, hops)
+	bs, err := g.dialBackend(ctx, hops)
 	if err == nil {
 		return bs, nil
 	}
@@ -658,7 +661,7 @@ func (g *Server) openBackend(ctx context.Context, engineType string, hops int, s
 			return nil, errCapacity
 		}
 		time.Sleep(100 * time.Millisecond)
-		if bs, err := g.dialBackend(ctx, engineType, hops); err == nil {
+		if bs, err := g.dialBackend(ctx, hops); err == nil {
 			return bs, nil
 		}
 	}

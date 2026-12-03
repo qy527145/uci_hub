@@ -49,6 +49,11 @@ export const api = {
       request<{ removed: string }>(`/api/backends?addr=${encodeURIComponent(addr)}`, { method: 'DELETE' }),
     probe: (addr: string) =>
       request<{ probed: string }>(`/api/backends/probe?addr=${encodeURIComponent(addr)}`, { method: 'POST' }),
+    setDisabled: (addr: string, disabled: boolean) =>
+      request<{ addr: string; disabled: boolean }>(`/api/backends?addr=${encodeURIComponent(addr)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ disabled }),
+      }),
   },
   engine: {
     get: (signal?: AbortSignal) => request<EngineConfig>('/api/engine', undefined, signal),

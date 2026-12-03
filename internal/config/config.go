@@ -117,7 +117,6 @@ type engineFile struct {
 	Path         string            `toml:"path"`
 	Args         []string          `toml:"args"`
 	Env          stringList        `toml:"env"`
-	Type         string            `toml:"type"`
 	Options      map[string]string `toml:"options"`
 	MaxSessions  int               `toml:"max_sessions"`
 	Weight       int               `toml:"weight"`
@@ -211,7 +210,6 @@ func LoadGateway(path string) (gateway.Config, error) {
 		Path:        f.Engine.Path,
 		Args:        f.Engine.Args,
 		Env:         f.Engine.Env,
-		Type:        f.Engine.Type,
 		Options:     f.Engine.Options,
 		MaxSessions: f.Engine.MaxSessions,
 		Weight:      f.Engine.Weight,
@@ -461,7 +459,6 @@ func WriteGatewayConfig(path string, cfg gateway.Config) error {
 			Path:        cfg.Engine.Path,
 			Args:        cfg.Engine.Args,
 			Env:         cfg.Engine.Env,
-			Type:        cfg.Engine.Type,
 			Options:     cfg.Engine.Options,
 			MaxSessions: cfg.Engine.MaxSessions,
 			Weight:      cfg.Engine.Weight,

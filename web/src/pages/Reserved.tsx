@@ -82,7 +82,7 @@ export function Tenants() {
         <Reserved
           items={[
             { title: '租户与 token', desc: '每个租户独立 token，可吊销与轮换。接口：GET /api/tenants' },
-            { title: '配额', desc: '按租户限制并发会话数、时长与引擎类型。接口：GET /api/tenants → quota' },
+            { title: '配额', desc: '按租户限制并发会话数与时长。接口：GET /api/tenants → quota' },
             { title: '隔离', desc: '租户专属后端池与调度策略，跨级联透传租户身份。' },
           ]}
         />

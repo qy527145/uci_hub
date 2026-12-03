@@ -51,7 +51,6 @@ idle_timeout = "60s"
 # gateway.toml 的一段
 [engine]
 path         = "ENGINE_PATH"      # 留空 = 不提供本地算力
-type         = "pikafish"         # 供调度做引擎类型亲和
 max_sessions = 4                  # 0 = 不限制；init 默认写 4
 ready_timeout = "30s"
 
@@ -77,7 +76,6 @@ token  = ""
 # 可选：静态下游（级联）
 [[backends]]
 addr        = "peerA:11717"
-engine_type = "pikafish"
 weight      = 2
 
 # 可选：拨入上游，作为它的算力。上游不需要能访问本机。
@@ -85,14 +83,14 @@ weight      = 2
 url = "ws://boss:11717"
 token = ""
 mode = "provider"   # provider（默认）| off
-node_id = ""        # 留空按主机名 + 监听地址 + 引擎类型派生，需跨重启稳定
+node_id = ""        # 留空按主机名 + 监听地址派生，需跨重启稳定
 interval = "1s"     # 断线重连的初始退避，逐次翻倍，上限 30s
 
 [policy]
 lifecycle = "on_demand"   # on_demand | pool
 pool_size = 0             # lifecycle=pool 时生效
 allocation = "exclusive"  # exclusive | queue | quota
-scheduler = "least_load"  # round_robin | least_load | affinity | weighted
+scheduler = "least_load"  # round_robin | least_load | weighted
 resume_window = "60s"
 queue_timeout = "30s"
 max_hops = 1              # 允许经过几层 gateway
@@ -114,9 +112,9 @@ file = ""
 
 ```sh
 uci_gateway init --config ~/.config/uci_hub/pikafish.toml \
-  --port 11717 --engine-path /opt/pikafish/pikafish --engine-type pikafish
+  --port 11717 --engine-path /opt/pikafish/pikafish
 uci_gateway init --config ~/.config/uci_hub/sf.toml \
-  --port 11718 --engine-path /opt/sf/stockfish --engine-type stockfish
+  --port 11718 --engine-path /opt/sf/stockfish
 uci_gateway --config ~/.config/uci_hub/pikafish.toml
 uci_gateway --config ~/.config/uci_hub/sf.toml
 ```
@@ -136,9 +134,22 @@ uci_gateway --config ~/.config/uci_hub/sf.toml
     内网 Shell 客户端        内网算力 Gateway → 本地引擎
 ```
 
-因此不需要 ngrok / frp / `ssh -R` 这类隧道。算力侧的接入方式就是 `[upstream] url = "ws://公网地址:11717"`：
+因此不需要 ngrok / frp / `ssh -R` 这类隧道。算力侧的接入就是让它拨向 `ws://公网地址/uci_net`，两种写法等价：
 
-- 算力机开 `max_sessions` 条长连接，空闲连接停在中心的槽位池里。
+```sh
+# 一键启动：参数全带上，不落配置，前台运行
+uci_gateway --upstream ws://HOST/uci_net --upstream-mode provider \
+            --engine-path /opt/pikafish --engine-max 4
+
+# 初始化再启动：配置写进 gateway.toml，之后不带参数启动
+uci_gateway init --upstream ws://HOST/uci_net --upstream-mode provider \
+                 --engine-path /opt/pikafish --engine-max 4
+uci_gateway
+```
+
+`--engine-max` 就是这台机器愿意同时跑几个引擎，也是它向中心拨入的连接数。容量由算力机自己声明，中心的控制台只决定启用或禁用这份算力（`PATCH /api/backends?addr=NODE&disabled=true`），不声明上限。除此之外：
+
+- 算力机按 `--engine-max` / `[engine] max_sessions` 开同样数量的长连接，空闲连接停在中心的槽位池里。
 - 连接断开即视为容量减少，算力机按 `interval` 起步的指数退避重连；中心重启后所有算力机会自动回来。
 - 中心对 provider 后端不做探活；静态 `[[backends]]` 仍然周期探活。
 - 如果算力机与中心在同一局域网、中心能直连它，也同样建议用拨入模式，这样两种拓扑只有一条代码路径。

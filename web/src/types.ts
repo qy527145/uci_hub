@@ -1,6 +1,5 @@
 export interface SessionStatus {
   id: string
-  engine_type: string
   attached: boolean
   go_count: number
   last_active: string
@@ -9,7 +8,6 @@ export interface SessionStatus {
 export interface BackendStatus {
   addr: string
   name?: string
-  engine_type: string
   max_sessions?: number
   sessions: number
   weight?: number
@@ -28,7 +26,6 @@ export interface EngineConfig {
   path: string
   // Last known spawnable path while the engine is switched off.
   last_path?: string
-  type?: string
   args?: string[]
   env?: string[]
   options?: Record<string, string>
@@ -49,7 +46,6 @@ export interface Status {
 export interface BackendConfig {
   name?: string
   addr: string
-  engine_type?: string
   token?: string
   weight?: number
   max_sessions?: number
@@ -68,7 +64,6 @@ export interface Guide {
   ws_url: string
   auth: boolean
   engine_path?: string
-  engine_type?: string
   shell_cmds: Record<string, string>
   version: string
   init_cmd?: string
@@ -79,6 +74,7 @@ export interface Guide {
 export interface ServerGuide {
   ws_url: string
   auth: boolean
+  launch_cmd: string
   init_cmd: string
   run_cmd: string
   config_toml: string

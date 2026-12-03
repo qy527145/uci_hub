@@ -22,7 +22,6 @@ func startGatewayAt(t *testing.T, listen string) (string, func()) {
 	cfg.Listen = listen
 	cfg.Engine = gateway.EngineConfig{
 		Path:         testutil.FakeEngine(t),
-		Type:         "fakefish",
 		MaxSessions:  8,
 		ReadyTimeout: 5 * time.Second,
 	}

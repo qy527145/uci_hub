@@ -105,16 +105,15 @@ export default function Overview({ status }: { status: Status | null }) {
       </Card>
 
       <Card title="在线会话" subtitle="按最近活跃排序">
-        <Table headers={['会话 ID', '引擎类型', '状态', 'Go 次数', '最近活跃']}>
+        <Table headers={['会话 ID', '状态', 'Go 次数', '最近活跃']}>
           {!s || s.sessions.length === 0 ? (
-            <EmptyRow colSpan={5} text="暂无在线会话 — 客户端连接后自动出现" />
+            <EmptyRow colSpan={4} text="暂无在线会话 — 客户端连接后自动出现" />
           ) : (
             [...s.sessions]
               .sort((a, b) => a.last_active.localeCompare(b.last_active))
               .map((x) => (
                 <tr key={x.id}>
                   <Td mono>{x.id.slice(0, 8)}…</Td>
-                  <Td>{x.engine_type || '—'}</Td>
                   <Td>
                     {x.attached ? <Badge tone="baize">已连接</Badge> : <Badge tone="amber">保留中</Badge>}
                   </Td>

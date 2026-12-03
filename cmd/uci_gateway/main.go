@@ -40,10 +40,11 @@ func usage() {
 
 usage:
   uci_gateway [--config PATH] [--host HOST] [--port PORT] [--listen ADDR]
-              [--state PATH] [--engine-path PATH] [--engine-type NAME]
-              [--upstream URL] [--upstream-mode MODE] [--node-id ID] [-e KEY=VALUE]...
+              [--state PATH] [--engine-path PATH] [--engine-max N] [--token TOKEN]
+              [--upstream URL] [--upstream-mode MODE] [--upstream-token TOKEN]
+              [--node-id ID] [-e KEY=VALUE]...
   uci_gateway init [--config PATH] [--host HOST] [--port PORT]
-                   [--engine-path PATH] [--engine-type NAME] [--engine-max N]
+                   [--engine-path PATH] [--engine-max N]
                    [--token TOKEN] [--upstream URL] [--upstream-mode MODE]
                    [--node-id ID] [-e KEY=VALUE]...
   uci_gateway version
@@ -73,8 +74,10 @@ func run(args []string, log *slog.Logger) {
 	listen := fs.String("listen", "", "full listen address (overrides --host/--port)")
 	state := fs.String("state", "", "admin state file (default: derived from the config path)")
 	enginePath := fs.String("engine-path", "", "local UCI engine binary (enables compute)")
-	engineType := fs.String("engine-type", "", "engine type label for affinity")
+	engineMax := fs.Int("engine-max", 0, "max concurrent local engines (0 = unlimited)")
+	token := fs.String("token", "", "shared token for sessions and the admin API")
 	upstream := fs.String("upstream", "", "upstream gateway URL to dial as compute")
+	upstreamToken := fs.String("upstream-token", "", "token presented to the upstream")
 	upstreamMode := fs.String("upstream-mode", "", "provider (default) or off")
 	nodeID := fs.String("node-id", "", "stable id announced to the upstream")
 	upstreamEnv := envFlags(fs)
@@ -99,17 +102,31 @@ func run(args []string, log *slog.Logger) {
 	if *enginePath != "" {
 		cfg.Engine.Path = *enginePath
 	}
-	if *engineType != "" {
-		cfg.Engine.Type = *engineType
+	if *engineMax != 0 {
+		cfg.Engine.MaxSessions = *engineMax
+	}
+	if *token != "" {
+		cfg.Token = *token
 	}
 	if *upstream != "" {
 		cfg.Upstream.URL = *upstream
+	}
+	if *upstreamToken != "" {
+		cfg.Upstream.Token = *upstreamToken
 	}
 	if *upstreamMode != "" {
 		cfg.Upstream.Mode = *upstreamMode
 	}
 	if *nodeID != "" {
 		cfg.Upstream.NodeID = *nodeID
+	}
+	if cfg.Upstream.URL != "" && cfg.Upstream.Mode == "" {
+		cfg.Upstream.Mode = "provider"
+	}
+	if cfg.Engine.Enabled() && cfg.Engine.MaxSessions == 0 {
+		// Same default init writes: an unlimited home engine becomes a fork
+		// bomb the moment a client asks for concurrency.
+		cfg.Engine.MaxSessions = 4
 	}
 	if cfg.Upstream.Env, err = envkv.Merge(cfg.Upstream.Env, *upstreamEnv); err != nil {
 		fatal(log, err)
@@ -142,7 +159,6 @@ func runInit(args []string) {
 	port := fs.Int("port", 0, "listen port")
 	token := fs.String("token", "", "shared token for sessions and the admin API")
 	enginePath := fs.String("engine-path", "", "local UCI engine binary")
-	engineType := fs.String("engine-type", "", "engine type label")
 	engineMax := fs.Int("engine-max", 0, "max concurrent local engines (0 = unlimited)")
 	upstream := fs.String("upstream", "", "upstream gateway to dial as compute")
 	upstreamToken := fs.String("upstream-token", "", "token presented to the upstream")
@@ -180,9 +196,6 @@ func runInit(args []string) {
 	}
 	if *enginePath != "" {
 		cfg.Engine.Path = *enginePath
-	}
-	if *engineType != "" {
-		cfg.Engine.Type = *engineType
 	}
 	if *engineMax != 0 {
 		cfg.Engine.MaxSessions = *engineMax
@@ -226,7 +239,7 @@ func runInit(args []string) {
 	fmt.Printf("wrote %s\n", path)
 	fmt.Printf("  listen = %s\n", cfg.Listen)
 	if cfg.Engine.Path != "" {
-		fmt.Printf("  engine = %s (%s, max %d)\n", cfg.Engine.Path, cfg.Engine.Type, cfg.Engine.MaxSessions)
+		fmt.Printf("  engine = %s (max %d)\n", cfg.Engine.Path, cfg.Engine.MaxSessions)
 	} else {
 		fmt.Println("  engine = (none — routing only)")
 	}

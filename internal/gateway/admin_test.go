@@ -48,7 +48,6 @@ func TestAdminBackendCRUDAndPersistence(t *testing.T) {
 	body, _ := json.Marshal(gateway.BackendConfig{
 		Name:        "alice-rig",
 		Addr:        "10.0.0.5:11717",
-		EngineType:  "pikafish",
 		MaxSessions: 4,
 	})
 	res, err := http.Post(base+"/api/backends", "application/json", bytes.NewReader(body))
@@ -63,7 +62,7 @@ func TestAdminBackendCRUDAndPersistence(t *testing.T) {
 	// It must appear in the list with its engine type preserved (json tags).
 	var list []gateway.BackendStatus
 	getJSON(t, base+"/api/backends", &list)
-	if len(list) != 1 || list[0].Addr != "10.0.0.5:11717" || list[0].EngineType != "pikafish" || list[0].Name != "alice-rig" {
+	if len(list) != 1 || list[0].Addr != "10.0.0.5:11717" || list[0].Name != "alice-rig" {
 		t.Fatalf("unexpected backend list: %+v", list)
 	}
 
@@ -98,7 +97,7 @@ func TestAdminBackendCRUDAndPersistence(t *testing.T) {
 	defer stop2()
 	var list2 []gateway.BackendStatus
 	getJSON(t, base2+"/api/backends", &list2)
-	if len(list2) != 1 || list2[0].EngineType != "pikafish" || list2[0].Name != "alice-rig" {
+	if len(list2) != 1 || list2[0].Name != "alice-rig" {
 		t.Fatalf("backend not persisted: %+v", list2)
 	}
 	var got2 gateway.PolicyConfig
@@ -140,7 +139,7 @@ func TestAdminEngineEditWithoutToken(t *testing.T) {
 
 	// No token configured: the operator runs the gateway, so every engine edit
 	// (listing, naming, retuning, disabling) is open from the console.
-	if code := put(gateway.EngineConfig{Path: testutil.FakeEngine(t), Name: "box-1", Type: "fakefish", MaxSessions: 4}); code != http.StatusOK {
+	if code := put(gateway.EngineConfig{Path: testutil.FakeEngine(t), Name: "box-1", MaxSessions: 4}); code != http.StatusOK {
 		t.Fatalf("engine edit without token = %d, want 200", code)
 	}
 	var list []gateway.BackendStatus

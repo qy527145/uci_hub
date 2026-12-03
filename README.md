@@ -46,7 +46,7 @@ cd web && bun install && bun run build   # 输出到 internal/gateway/webdist/
 一条命令起一个带本地引擎的 gateway：
 
 ```sh
-./bin/uci_gateway init --engine-path /usr/local/bin/pikafish --engine-type pikafish
+./bin/uci_gateway init --engine-path /usr/local/bin/pikafish --engine-max 4
 ./bin/uci_gateway                             # 自动读取 init 写入的配置
 
 # 同一端口同时提供：管理后台 http://127.0.0.1:11717/

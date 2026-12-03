@@ -71,19 +71,16 @@ token = "t"
 
 [[backends]]
 addr = "nodeA:1717"
-engine_type = "pikafish"
 weight = 2
 max_sessions = 4
 
 [[backends]]
 name = "alice-rig"
 addr = "gwB:1717"
-engine_type = "stockfish"
 
 [engine]
 name = "box-1"
 path = %q
-type = "pikafish"
 max_sessions = 6
 ready_timeout = "45s"
 
@@ -122,7 +119,7 @@ file = "/var/log/usage.jsonl"
 	if cfg.Backends[1].Name != "alice-rig" || cfg.Backends[0].Name != "" {
 		t.Fatalf("backend names = %+v", cfg.Backends)
 	}
-	if cfg.Engine.Name != "box-1" || cfg.Engine.Path != enginePath || cfg.Engine.Type != "pikafish" || cfg.Engine.MaxSessions != 6 {
+	if cfg.Engine.Name != "box-1" || cfg.Engine.Path != enginePath || cfg.Engine.MaxSessions != 6 {
 		t.Fatalf("engine = %+v", cfg.Engine)
 	}
 	if cfg.Engine.ReadyTimeout != 45*time.Second || cfg.Engine.Options["Threads"] != "12" {
@@ -226,7 +223,6 @@ listen = "0.0.0.0:11717"
 
 [engine]
 path = %q
-type = "pikafish"
 %s
 
 [upstream]
@@ -271,7 +267,6 @@ func TestWriteGatewayConfigRoundTrip(t *testing.T) {
 	in.Engine = gateway.EngineConfig{
 		Name:         "box-1",
 		Path:         enginePath,
-		Type:         "pikafish",
 		MaxSessions:  4,
 		ReadyTimeout: 20 * time.Second,
 		Options:      map[string]string{"Threads": "8"},
@@ -279,7 +274,7 @@ func TestWriteGatewayConfigRoundTrip(t *testing.T) {
 	}
 	in.Upstream = gateway.UpstreamConfig{URL: "http://boss:11717", Token: "up", Mode: "provider", NodeID: "compute-1", Interval: 15 * time.Second,
 		Env: []string{"http_proxy=http://127.0.0.1:1080"}}
-	in.Backends = []gateway.BackendConfig{{Name: "peer-rig", Addr: "peer:11717", EngineType: "stockfish"}}
+	in.Backends = []gateway.BackendConfig{{Name: "peer-rig", Addr: "peer:11717"}}
 	if err := config.WriteGatewayConfig(path, in); err != nil {
 		t.Fatalf("WriteGatewayConfig: %v", err)
 	}

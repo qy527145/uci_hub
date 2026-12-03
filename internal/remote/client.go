@@ -22,7 +22,6 @@ type Config struct {
 	NodeID       string // required when Role is "provider"
 	Capacity     int    // provider's total concurrent-session capacity
 	Token        string
-	EngineType   string
 	Hops         int // gateways already traversed before this hop
 	PingInterval time.Duration
 	IdleTimeout  time.Duration
@@ -41,9 +40,8 @@ type Client struct {
 	cfg  Config
 
 	// Advertised by WELCOME; used by Gateway health probes.
-	engineType string
-	capacity   int
-	full       int
+	capacity int
+	full     int
 
 	sessionMu sync.Mutex
 	sessionID string
@@ -88,13 +86,12 @@ func Dial(ctx context.Context, t transport.Transport, addr string, cfg Config) (
 		return nil, err
 	}
 	hello := protocol.MustJSON(protocol.TypeHello, protocol.Hello{
-		Version:    protocol.Version,
-		Client:     cfg.Client,
-		Role:       cfg.Role,
-		NodeID:     cfg.NodeID,
-		EngineType: cfg.EngineType,
-		Capacity:   cfg.Capacity,
-		Hops:       cfg.Hops,
+		Version:  protocol.Version,
+		Client:   cfg.Client,
+		Role:     cfg.Role,
+		NodeID:   cfg.NodeID,
+		Capacity: cfg.Capacity,
+		Hops:     cfg.Hops,
 	})
 	if err := conn.WriteMessage(hello); err != nil {
 		conn.Close()
@@ -155,15 +152,14 @@ func Dial(ctx context.Context, t transport.Transport, addr string, cfg Config) (
 	_ = conn.SetReadDeadline(time.Time{})
 
 	c := &Client{
-		conn:       conn,
-		cfg:        cfg,
-		engineType: welcome.EngineType,
-		capacity:   welcome.Capacity,
-		full:       welcome.Full,
-		sessionID:  sid,
-		lines:      make(chan string, 1024),
-		acks:       make(chan *protocol.Message, 4),
-		done:       make(chan struct{}),
+		conn:      conn,
+		cfg:       cfg,
+		capacity:  welcome.Capacity,
+		full:      welcome.Full,
+		sessionID: sid,
+		lines:     make(chan string, 1024),
+		acks:      make(chan *protocol.Message, 4),
+		done:      make(chan struct{}),
 	}
 	c.lastRecv.Store(time.Now().UnixNano())
 	c.awaitingFirst.Store(true)
@@ -325,9 +321,6 @@ func (c *Client) SessionID() string {
 	defer c.sessionMu.Unlock()
 	return c.sessionID
 }
-
-// EngineType returns the engine type advertised in WELCOME.
-func (c *Client) EngineType() string { return c.engineType }
 
 // Capacity returns the concurrent-session capacity advertised in WELCOME
 // (0 = unlimited or unknown).

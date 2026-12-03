@@ -123,10 +123,9 @@ func (m *Message) Decode(v any) error {
 // Hello is sent by whichever end opened the connection, immediately after
 // connecting.
 type Hello struct {
-	Version    string `json:"version"`
-	Client     string `json:"client"`                // "shell" / "gateway" / "probe"
-	Role       string `json:"role,omitempty"`        // "consumer" (default) / "provider"
-	EngineType string `json:"engine_type,omitempty"` // affinity hint
+	Version string `json:"version"`
+	Client  string `json:"client"`         // "shell" / "gateway" / "probe"
+	Role    string `json:"role,omitempty"` // "consumer" (default) / "provider"
 	// NodeID is stable across reconnects and identifies the machine, not the
 	// connection: a provider that opens N links is aggregated into one backend.
 	// Required when Role is "provider".
@@ -143,15 +142,14 @@ type Hello struct {
 type Welcome struct {
 	Version      string `json:"version"`
 	Server       string `json:"server"` // "gateway"
-	EngineType   string `json:"engine_type,omitempty"`
 	SessionID    string `json:"session_id"`
 	AuthRequired bool   `json:"auth_required,omitempty"`
 	// Full is how many of Capacity are occupied (bound or still queueing). A
 	// Gateway reports its own engine here, so a waiting consumer can say why it
 	// is waiting instead of looking like an engine that answers nothing.
 	Full int `json:"full,omitempty"`
-	// Capacity is the server's advertised concurrent-session capacity for
-	// this engine type (0 = unlimited/unknown).
+	// Capacity is the server's advertised concurrent-session capacity
+	// (0 = unlimited/unknown).
 	Capacity int `json:"capacity,omitempty"`
 	// Role echoes the role the server accepted.
 	Role string `json:"role,omitempty"`
@@ -208,14 +206,13 @@ type Replay struct {
 
 // Usage is the metering shape accumulated on the Gateway side.
 type Usage struct {
-	Meter      string `json:"meter"` // "duration" | "count"
-	GoCount    int    `json:"go_count"`
-	BestMoves  int    `json:"best_moves"`
-	SearchMS   int64  `json:"search_ms"`
-	SessionMS  int64  `json:"session_ms"`
-	SessionID  string `json:"session_id,omitempty"`
-	Tenant     string `json:"tenant,omitempty"`
-	EngineType string `json:"engine_type,omitempty"`
+	Meter     string `json:"meter"` // "duration" | "count"
+	GoCount   int    `json:"go_count"`
+	BestMoves int    `json:"best_moves"`
+	SearchMS  int64  `json:"search_ms"`
+	SessionMS int64  `json:"session_ms"`
+	SessionID string `json:"session_id,omitempty"`
+	Tenant    string `json:"tenant,omitempty"`
 }
 
 // CompatibleVersion reports whether the peer speaks a compatible protocol.

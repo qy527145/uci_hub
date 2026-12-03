@@ -24,6 +24,11 @@ type AdminConfig struct {
 	// toggle off. Engine then holds the config to restore (including the
 	// remembered Path), so no re-configuration is needed on switch-on.
 	Disabled bool `json:"engine_disabled,omitempty"`
+	// ProviderState remembers which provider nodes the operator switched off.
+	// Provider backends themselves vanish when their last link closes, and
+	// capacity is declared by the compute side, so only the on/off choice is
+	// the hub's to persist.
+	ProviderState map[string]bool `json:"provider_disabled,omitempty"`
 }
 
 // loadState merges a previously saved state file into the config.
@@ -88,6 +93,11 @@ func (g *Server) loadState(path string) {
 			g.mu.Unlock()
 		}
 	}
+	if st.ProviderState != nil {
+		g.mu.Lock()
+		g.providerState = st.ProviderState
+		g.mu.Unlock()
+	}
 	if sched, err := NewScheduler(g.cfg.Policy.Scheduler); err == nil {
 		g.sched = sched
 	}
@@ -102,8 +112,14 @@ func (g *Server) saveState() {
 	}
 	g.mu.Lock()
 	st := AdminConfig{
-		Backends: make([]BackendConfig, 0, len(g.backends)),
-		Policy:   g.cfg.Policy,
+		Backends:      make([]BackendConfig, 0, len(g.backends)),
+		Policy:        g.cfg.Policy,
+		ProviderState: make(map[string]bool, len(g.providerState)),
+	}
+	for node, off := range g.providerState {
+		if off {
+			st.ProviderState[node] = true
+		}
 	}
 	for _, b := range g.backends {
 		if b.Local() || b.Provider() {
@@ -180,6 +196,38 @@ func (g *Server) RemoveBackend(addr string) error {
 	if !found {
 		return errors.New("backend not found")
 	}
+	g.saveState()
+	return nil
+}
+
+// SetBackendDisabled switches one backend on or off at runtime. Local engines
+// go through SetEngine (the engine config is what carries the off state); a
+// provider node's choice is remembered so a reconnect respects it.
+func (g *Server) SetBackendDisabled(addr string, disabled bool) error {
+	g.mu.Lock()
+	var target *Backend
+	for _, b := range g.backends {
+		if b.cfg.Addr == addr {
+			target = b
+			break
+		}
+	}
+	if target != nil && target.Local() {
+		g.mu.Unlock()
+		return errors.New("the local engine is switched from its engine config")
+	}
+	if target != nil && target.provider {
+		if disabled {
+			g.providerState[target.nodeID] = true
+		} else {
+			delete(g.providerState, target.nodeID)
+		}
+	}
+	g.mu.Unlock()
+	if target == nil {
+		return errors.New("backend not found")
+	}
+	target.SetDisabled(disabled)
 	g.saveState()
 	return nil
 }
@@ -315,7 +363,6 @@ func (g *Server) apiBackends(rw http.ResponseWriter, r *http.Request) {
 			entry := BackendStatus{
 				Addr:        b.Addr(),
 				Name:        b.Name(),
-				EngineType:  b.EngineType(),
 				MaxSessions: b.MaxSessions(),
 				Weight:      b.Weight(),
 				Sessions:    b.Load(),
@@ -345,6 +392,20 @@ func (g *Server) apiBackends(rw http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(rw, http.StatusCreated, cfg)
+	case http.MethodPatch:
+		addr := r.URL.Query().Get("addr")
+		var body struct {
+			Disabled bool `json:"disabled"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(rw, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		if err := g.SetBackendDisabled(addr, body.Disabled); err != nil {
+			writeJSON(rw, http.StatusNotFound, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(rw, http.StatusOK, map[string]any{"addr": addr, "disabled": body.Disabled})
 	case http.MethodDelete:
 		addr := r.URL.Query().Get("addr")
 		if err := g.RemoveBackend(addr); err != nil {
@@ -428,7 +489,6 @@ func (g *Server) apiGuide(rw http.ResponseWriter, r *http.Request) {
 		"ws_url":      wsURL,
 		"auth":        g.cfg.Token != "",
 		"engine_path": engine.Path,
-		"engine_type": engine.Type,
 		"shell_cmds": map[string]string{
 			"macos":   "./uci_shell --addr " + wsURL,
 			"linux":   "./uci_shell --addr " + wsURL,
@@ -463,7 +523,7 @@ func (g *Server) apiServerGuide(rw http.ResponseWriter, r *http.Request) {
 	if r.TLS != nil {
 		wsScheme = "wss"
 	}
-	wsURL := wsScheme + "://" + r.Host
+	wsURL := wsScheme + "://" + r.Host + transport.ClientWSPath
 	token := g.cfg.Token
 	tokenFlag := ""
 	tokenLine := ""
@@ -472,9 +532,15 @@ func (g *Server) apiServerGuide(rw http.ResponseWriter, r *http.Request) {
 		tokenLine = "token = \"" + token + "\"\n"
 	}
 
-	initCmd := "./uci_gateway init --upstream " + wsURL + " --upstream-mode provider" +
-		" --engine-path ENGINE_PATH --engine-type pikafish" + tokenFlag
-	configTOML := "[engine]\npath = \"ENGINE_PATH\"\ntype = \"pikafish\"\nmax_sessions = 4\n\n" +
+	// Two routes to the same state: one command that runs right away, or an
+	// init that writes gateway.toml (so restarts and services keep the
+	// settings) followed by a bare launch. MAX_SESSIONS is the number of
+	// links the compute machine will keep open.
+	flags := " --upstream " + wsURL + " --upstream-mode provider" +
+		" --engine-path ENGINE_PATH --engine-max MAX_SESSIONS"
+	launchCmd := "./uci_gateway" + flags + tokenFlag
+	initCmd := "./uci_gateway init" + flags + tokenFlag
+	configTOML := "[engine]\nname = \"ENGINE_NAME\"\npath = \"ENGINE_PATH\"\nmax_sessions = MAX_SESSIONS\n\n" +
 		"[upstream]\nurl = \"" + wsURL + "\"\nmode = \"provider\"\n" + tokenLine
 	installCmd := "GATEWAY_BIN=./uci_gateway ENGINE_PATH=/opt/pikafish ENGINE_NAME=pikafish" +
 		" UPSTREAM_URL=" + wsURL
@@ -486,6 +552,7 @@ func (g *Server) apiServerGuide(rw http.ResponseWriter, r *http.Request) {
 	writeJSON(rw, http.StatusOK, map[string]any{
 		"ws_url":      wsURL,
 		"auth":        token != "",
+		"launch_cmd":  launchCmd,
 		"init_cmd":    initCmd,
 		"run_cmd":     "./uci_gateway",
 		"config_toml": configTOML,

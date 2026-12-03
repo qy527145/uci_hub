@@ -90,8 +90,15 @@ export default function ServerOnboarding() {
   // reverse-proxy prefix this console is served under; the compute machine
   // has to dial the address that is reachable from the browser.
   const wsURL = guide?.ws_url ? rebaseWS(guide.ws_url) : 'ws://HOST:11717'
+  const launchCmd = rebaseText(
+    guide?.launch_cmd ??
+      './uci_gateway --upstream ' + wsURL + ' --upstream-mode provider --engine-path ENGINE_PATH --engine-max MAX_SESSIONS',
+    guide?.ws_url,
+    wsURL,
+  )
   const initCmd = rebaseText(
-    guide?.init_cmd ?? './uci_gateway init --upstream ' + wsURL + ' --engine-path ENGINE_PATH --engine-type pikafish',
+    guide?.init_cmd ??
+      './uci_gateway init --upstream ' + wsURL + ' --upstream-mode provider --engine-path ENGINE_PATH --engine-max MAX_SESSIONS',
     guide?.ws_url,
     wsURL,
   )
@@ -117,7 +124,7 @@ export default function ServerOnboarding() {
           <span style={{ color: 'var(--slate)' }}>鉴权</span>
           <span>{guide?.auth ? <Badge tone="brass">需要 token</Badge> : <Badge tone="slate">开放（个人自建）</Badge>}</span>
           <span style={{ color: 'var(--slate)' }}>槽位数</span>
-          <span>{guide?.slots ?? '—'}（等于算力机的 max_sessions）</span>
+          <span>{guide?.slots ?? '—'}（每台算力机按自己的 MAX_SESSIONS 拨入同样数量的连接）</span>
         </div>
 
         {error && <p style={{ color: 'var(--clay)', fontSize: '0.78rem' }}>{error}</p>}
@@ -130,16 +137,33 @@ export default function ServerOnboarding() {
                 : '下载 uci_gateway，或从源码构建：go build -o uci_gateway ./cmd/uci_gateway'}
             </p>
           </Step>
-          <Step n={2} title="初始化：配好本地引擎和上游地址">
-            <Code>{initCmd}</Code>
+          <Step n={2} title="启动：两种方式选一种">
             <p style={{ fontSize: '0.72rem', color: 'var(--slate)', margin: 0 }}>
-              把 ENGINE_PATH 换成真实的 pikafish / stockfish 路径。成立条件只有一个：算力机能访问本机地址。
+              把 ENGINE_PATH 换成真实的 pikafish / stockfish 路径，MAX_SESSIONS 换成这台机器能同时跑的引擎数。
+              成立条件只有一个：算力机能访问本机地址。
             </p>
+
+            <div style={{ display: 'grid', gap: 8, marginTop: 2 }}>
+              <span style={{ fontSize: '0.76rem', color: 'var(--ivory)' }}>一键启动 · 参数全带上，不写配置文件</span>
+              <Code>{launchCmd}</Code>
+              <p style={{ fontSize: '0.7rem', color: 'var(--slate)', margin: 0 }}>
+                前台运行，Ctrl-C 结束。适合先跑起来看看；配置不落盘，下次要重新带参数。
+              </p>
+            </div>
+
+            <div style={{ display: 'grid', gap: 8, marginTop: 10 }}>
+              <span style={{ fontSize: '0.76rem', color: 'var(--ivory)' }}>初始化再启动 · 配置写入 gateway.toml</span>
+              <Code>{initCmd}</Code>
+              <Code>{runCmd}</Code>
+              <p style={{ fontSize: '0.7rem', color: 'var(--slate)', margin: 0 }}>
+                先写 gateway.toml，之后不带参数启动即可；重启、装成系统服务都沿用这份配置。
+              </p>
+            </div>
           </Step>
-          <Step n={3} title="启动">
-            <Code>{runCmd}</Code>
+          <Step n={3} title="首条连接建立后">
             <p style={{ fontSize: '0.72rem', color: 'var(--slate)', margin: 0 }}>
-              算力机按 max_sessions 拨入同样数量的长连接。首条连上后，它会以「拨入」出现于「算力后端」，槽位数就是当前空闲连接数。
+              算力机按 MAX_SESSIONS 拨入同样数量的长连接。首条连上后，它会以「拨入」出现于「算力后端」，
+              槽位数就是当前空闲连接数；并发上限由算力机自己声明，本机只能决定启用或禁用这一份算力。
             </p>
           </Step>
           <Step n={4} title="验证">
@@ -154,7 +178,8 @@ export default function ServerOnboarding() {
       <Card title="手动写进配置" subtitle="不使用 init 时，把这段拼进算力机的 gateway.toml">
         <Code>{toml}</Code>
         <p style={{ fontSize: '0.72rem', color: 'var(--slate)', marginTop: 8, marginBottom: 0 }}>
-          mode = "provider" 表示本机是算力、上游是调度方。node_id 留空时按主机名、监听地址与引擎类型派生，重启后保持不变。
+          mode = "provider" 表示本机是算力、上游是调度方。node_id 留空时按主机名与监听地址派生，重启后保持不变；
+          同一台机器换个 node_id 就会被当成另一份算力。
         </p>
       </Card>
 

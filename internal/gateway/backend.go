@@ -15,10 +15,9 @@ import (
 type BackendConfig struct {
 	// Name is the operator-visible label shown in the console. It carries no
 	// scheduling meaning; Addr remains the identity.
-	Name       string `toml:"name" json:"name,omitempty"`
-	Addr       string `toml:"addr" json:"addr"`
-	EngineType string `toml:"engine_type" json:"engine_type,omitempty"`
-	Token      string `toml:"token" json:"token,omitempty"`
+	Name  string `toml:"name" json:"name,omitempty"`
+	Addr  string `toml:"addr" json:"addr"`
+	Token string `toml:"token" json:"token,omitempty"`
 	// Weight is relative: under the weighted scheduler a backend is picked with
 	// probability proportional to its weight among those not yet full. Values
 	// below 1 are treated as 1, so every backend keeps a chance to be chosen.
@@ -92,12 +91,16 @@ type Backend struct {
 	// local marks the synthetic backend backed by an engine process spawned
 	// by this Gateway. It is never persisted.
 	local bool
-	// disabled marks a local backend the operator switched off from the
-	// console: it keeps its config and address but never takes sessions.
+	// disabled marks a backend the operator switched off from the console. A
+	// switched-off backend keeps its config, its address and its parked
+	// provider links, but never takes new sessions. For provider nodes the
+	// switch is the hub's own choice: a compute machine has no say in whether
+	// the hub uses it.
 	disabled bool
 	// provider marks a backend made of inbound connections a compute Gateway
-	// dialed in with. It holds a pool of pre-negotiated links, is dropped when
-	// the last one closes, and is never persisted.
+	// dialed in with. It holds a pool of pre-negotiated links and is dropped
+	// when the last one closes; the operator's on/off choice outlives it in
+	// AdminConfig.ProviderState.
 	provider bool
 	nodeID   string
 	slots    chan *remote.Endpoint
@@ -108,12 +111,11 @@ type Backend struct {
 	// Health: a lease proves a peer still announces itself, not that it can
 	// actually serve. Probes fill that gap. Unknown counts as healthy until
 	// three consecutive probes fail.
-	healthy            bool
-	failures           int
-	lastProbe          time.Time
-	lastError          string
-	reportedCapacity   int
-	reportedEngineType string
+	healthy          bool
+	failures         int
+	lastProbe        time.Time
+	lastError        string
+	reportedCapacity int
 }
 
 // newBackend wraps a config with optimistic health: a backend that has never
@@ -123,11 +125,13 @@ func newBackend(cfg BackendConfig) *Backend {
 	return &Backend{cfg: cfg, healthy: true}
 }
 
-// Local reports whether this backend spawns engines in-process.
+// Local reports whether this backend spawns engines in-process. A
+// switched-off local engine still counts as local, so the console keeps its
+// toggle; a switched-off provider node does not.
 func (b *Backend) Local() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.local || b.disabled
+	return b.local || (b.disabled && !b.provider)
 }
 
 // Disabled reports whether this is a local engine switched off from the
@@ -144,21 +148,36 @@ func (b *Backend) Provider() bool { return b.provider }
 // SlotCount returns how many unused provider links are parked.
 func (b *Backend) SlotCount() int { return len(b.slots) }
 
+// SetDisabled switches the backend on or off. Parked provider links are kept,
+// so switching back on restores the node with no reconnect.
+func (b *Backend) SetDisabled(off bool) {
+	b.mu.Lock()
+	b.disabled = off
+	b.mu.Unlock()
+}
+
 // Addr returns the peer address.
 func (b *Backend) Addr() string { return b.cfg.Addr }
 
-// MaxSessions returns the seat limit (0 = unlimited).
+// MaxSessions returns the seat limit (0 = unlimited). Capacity belongs to the
+// compute side: a peer declares it in HELLO/WELCOME and that is what the
+// scheduler honours. An explicit max_sessions in the config only narrows it,
+// which is the operator's override, not the normal way to set it.
 func (b *Backend) MaxSessions() int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.cfg.MaxSessions
+	return b.maxSessionsLocked()
+}
+
+func (b *Backend) maxSessionsLocked() int {
+	if b.cfg.MaxSessions > 0 {
+		return b.cfg.MaxSessions
+	}
+	return b.reportedCapacity
 }
 
 // Name returns the operator-visible label, empty when none was set.
 func (b *Backend) Name() string { return b.cfg.Name }
-
-// EngineType returns the peer's advertised engine type.
-func (b *Backend) EngineType() string { return b.cfg.EngineType }
 
 // Weight returns the scheduling weight (minimum 1).
 func (b *Backend) Weight() int {
@@ -186,7 +205,7 @@ func (b *Backend) availableLocked() bool {
 	if b.disabled {
 		return false
 	}
-	if b.cfg.MaxSessions > 0 && b.sessions >= b.cfg.MaxSessions {
+	if max := b.maxSessionsLocked(); max > 0 && b.sessions >= max {
 		return false
 	}
 	if b.provider {
@@ -247,27 +266,24 @@ func (b *Backend) MarkProbe(ok bool, err error) {
 
 // SetAdvertised records what the peer claims in WELCOME. It never overrides
 // the operator's max_sessions; it is informational.
-func (b *Backend) SetAdvertised(capacity int, engineType string) {
+func (b *Backend) SetAdvertised(capacity int) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.reportedCapacity = capacity
-	if engineType != "" {
-		b.reportedEngineType = engineType
-	}
 }
 
-// Advertised returns the peer-reported capacity and engine type.
-func (b *Backend) Advertised() (capacity int, engineType string) {
+// Advertised returns the peer-reported capacity.
+func (b *Backend) Advertised() int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.reportedCapacity, b.reportedEngineType
+	return b.reportedCapacity
 }
 
 // TryAcquire reserves a session slot.
 func (b *Backend) TryAcquire() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.cfg.MaxSessions > 0 && b.sessions >= b.cfg.MaxSessions {
+	if max := b.maxSessionsLocked(); max > 0 && b.sessions >= max {
 		return false
 	}
 	b.sessions++
@@ -286,7 +302,7 @@ func (b *Backend) Release() {
 // Scheduler chooses a backend for a new session. Only backends with capacity
 // are considered; nil means "no capacity right now".
 type Scheduler interface {
-	Pick(backends []*Backend, engineType string) *Backend
+	Pick(backends []*Backend) *Backend
 }
 
 // NewScheduler resolves a scheduler name to an implementation.
@@ -298,8 +314,6 @@ func NewScheduler(name string) (Scheduler, error) {
 		return &roundRobinScheduler{}, nil
 	case "weighted":
 		return newWeightedScheduler(), nil
-	case "affinity":
-		return &affinityScheduler{fallback: &roundRobinScheduler{}}, nil
 	default:
 		return nil, fmt.Errorf("gateway: unknown scheduler %q", name)
 	}
@@ -308,7 +322,7 @@ func NewScheduler(name string) (Scheduler, error) {
 // round_robin
 type roundRobinScheduler struct{ next atomic.Uint64 }
 
-func (r *roundRobinScheduler) Pick(backends []*Backend, _ string) *Backend {
+func (r *roundRobinScheduler) Pick(backends []*Backend) *Backend {
 	n := len(backends)
 	if n == 0 {
 		return nil
@@ -326,7 +340,7 @@ func (r *roundRobinScheduler) Pick(backends []*Backend, _ string) *Backend {
 // least_load
 type leastLoadScheduler struct{}
 
-func (leastLoadScheduler) Pick(backends []*Backend, _ string) *Backend {
+func (leastLoadScheduler) Pick(backends []*Backend) *Backend {
 	var best *Backend
 	bestLoad := 0
 	for _, b := range backends {
@@ -352,7 +366,7 @@ func newWeightedScheduler() *weightedScheduler {
 	return &weightedScheduler{rnd: rand.New(rand.NewSource(rand.Int63()))}
 }
 
-func (w *weightedScheduler) Pick(backends []*Backend, _ string) *Backend {
+func (w *weightedScheduler) Pick(backends []*Backend) *Backend {
 	available := make([]*Backend, 0, len(backends))
 	total := 0
 	for _, b := range backends {
@@ -376,32 +390,12 @@ func (w *weightedScheduler) Pick(backends []*Backend, _ string) *Backend {
 	return available[len(available)-1]
 }
 
-// affinity prefers a backend whose engine type matches the client's request.
-type affinityScheduler struct {
-	fallback Scheduler
-}
-
-func (a *affinityScheduler) Pick(backends []*Backend, engineType string) *Backend {
-	if engineType != "" {
-		matches := make([]*Backend, 0, len(backends))
-		for _, b := range backends {
-			if b.EngineType() == engineType && b.Available() {
-				matches = append(matches, b)
-			}
-		}
-		if len(matches) > 0 {
-			return a.fallback.Pick(matches, engineType)
-		}
-	}
-	return a.fallback.Pick(backends, engineType)
-}
-
 // --- provider slot pool ------------------------------------------------------
 
 // newProviderBackend builds the synthetic backend that aggregates every link a
 // compute node dialed in with. capacity is the node's total session capacity;
 // slots bounds how many idle links we are willing to park.
-func newProviderBackend(nodeID, engineType string, capacity int) *Backend {
+func newProviderBackend(nodeID string, capacity int) *Backend {
 	if capacity <= 0 {
 		capacity = 16
 	}
@@ -413,7 +407,6 @@ func newProviderBackend(nodeID, engineType string, capacity int) *Backend {
 		// another one adds the same provider statically with a Name.
 		Name:        nodeID,
 		Addr:        nodeID,
-		EngineType:  engineType,
 		MaxSessions: capacity,
 	})
 	b.provider = true

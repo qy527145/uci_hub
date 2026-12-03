@@ -47,7 +47,7 @@ func (g *Server) Serve(ctx context.Context) error {
 	policy := g.cfg.Policy
 	g.mu.Unlock()
 	g.log.Info("gateway listening", "addr", ln.Addr().String(),
-		"backends", backendCount, "engine", engine.Path, "engine_type", engine.Type,
+		"backends", backendCount, "engine", engine.Path,
 		"lifecycle", policy.Lifecycle, "scheduler", policy.Scheduler)
 
 	select {
@@ -159,7 +159,6 @@ type StatusSnapshot struct {
 // SessionStatus is one entry in StatusSnapshot.Sessions.
 type SessionStatus struct {
 	ID         string `json:"id"`
-	EngineType string `json:"engine_type"`
 	Attached   bool   `json:"attached"`
 	GoCount    int    `json:"go_count"`
 	LastActive string `json:"last_active"`
@@ -167,9 +166,8 @@ type SessionStatus struct {
 
 // BackendStatus is one entry in StatusSnapshot.Backends.
 type BackendStatus struct {
-	Addr       string `json:"addr"`
-	Name       string `json:"name,omitempty"`
-	EngineType string `json:"engine_type"`
+	Addr string `json:"addr"`
+	Name string `json:"name,omitempty"`
 	// MaxSessions is the backend's seat limit (0 = unlimited), so the console
 	// can draw the real capacity instead of a guess.
 	MaxSessions int `json:"max_sessions,omitempty"`
@@ -206,7 +204,6 @@ func (g *Server) statusSnapshot() StatusSnapshot {
 		s.mu.Lock()
 		snap.Sessions = append(snap.Sessions, SessionStatus{
 			ID:         s.id,
-			EngineType: s.engineTy,
 			Attached:   s.upstream != nil,
 			GoCount:    s.usage.goCount,
 			LastActive: time.Since(s.usage.lastActive).Truncate(time.Second).String(),
@@ -217,7 +214,6 @@ func (g *Server) statusSnapshot() StatusSnapshot {
 		healthy, lastProbe, lastErr := b.HealthState()
 		entry := BackendStatus{
 			Addr:        b.Addr(),
-			EngineType:  b.EngineType(),
 			MaxSessions: b.MaxSessions(),
 			Weight:      b.Weight(),
 			Sessions:    b.Load(),

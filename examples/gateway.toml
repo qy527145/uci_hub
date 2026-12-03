@@ -13,7 +13,6 @@ token = ""
 [engine]
 name = ""                     # display label in the console, e.g. box-1
 path = ""                     # e.g. /usr/local/bin/pikafish
-type = ""                     # affinity label, e.g. pikafish
 max_sessions = 4              # concurrent sessions (0 = unlimited; init defaults to 4)
 weight = 1                    # relative; only the "weighted" scheduler uses it
 ready_timeout = "30s"
@@ -28,9 +27,8 @@ ready_timeout = "30s"
 # [[backends]]
 # name = "rig-b"              # display label in the console
 # addr = "gwB:11717"
-# engine_type = "stockfish"
 # weight = 1                 # relative, default 1; only the "weighted" scheduler uses it
-# max_sessions = 4           # concurrent sessions (0 = unlimited)
+# max_sessions = 4           # optional cap; normally the peer declares its own
 
 # Dial an upstream gateway and serve it as compute. The upstream never dials
 # back, so this works from behind NAT: the link itself is the registration.
@@ -46,7 +44,7 @@ interval = "1s"               # initial reconnect backoff, doubling to 30s
 lifecycle = "on_demand"     # on_demand | pool
 pool_size = 0               # lifecycle = "pool" only
 allocation = "exclusive"    # exclusive | queue | quota
-scheduler = "least_load"    # round_robin | least_load | affinity | weighted
+scheduler = "least_load"    # round_robin | least_load | weighted
 resume_window = "60s"
 queue_timeout = "30s"
 max_hops = 1                # reject sessions that traversed more gateways

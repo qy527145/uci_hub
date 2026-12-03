@@ -93,7 +93,6 @@ export default function Policies() {
               { value: 'least_load', label: '最少负载 · least_load' },
               { value: 'round_robin', label: '轮询 · round_robin' },
               { value: 'weighted', label: '加权随机 · weighted' },
-              { value: 'affinity', label: '引擎亲和 · affinity' },
             ]}
           />
         </Row>

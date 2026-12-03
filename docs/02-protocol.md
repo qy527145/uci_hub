@@ -65,7 +65,7 @@ WebSocket binary message
 
 | type | 方向 | 说明 |
 |------|------|------|
-| `HELLO` | 拨号方 → 接受方 | 自我介绍：协议版本、`client`、`role`（`consumer` / `provider`）、期望引擎类型、`node_id`、总容量 |
+| `HELLO` | 拨号方 → 接受方 | 自我介绍：协议版本、`client`、`role`（`consumer` / `provider`）、`node_id`、总容量 |
 | `WELCOME` | 接受方 → 拨号方 | 接受：分配 `session_id`、回显 `role`、服务端能力、期望的槽位数 `slots` |
 | `AUTH` | 拨号方 → 接受方 | 鉴权（token 等） |
 | `AUTH_OK` / `AUTH_FAIL` | 接受方 → 拨号方 | 鉴权结果 |
