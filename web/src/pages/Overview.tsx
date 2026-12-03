@@ -123,8 +123,8 @@ export default function Overview({ status }: { status: Status | null }) {
         </Table>
       </Card>
 
-      <Card title="算力后端健康" subtitle="方块数量表示会话容量，亮色为已占用">
-        <Table headers={['名称', '地址', '容量', '会话', '状态']}>
+      <Card title="算力后端健康" subtitle="方块数量表示并发上限，亮色为已占用，满载变红">
+        <Table headers={['名称', '地址', '并发上限', '会话', '状态']}>
           {!s || s.backends.length === 0 ? (
             <EmptyRow colSpan={5} text="尚未配置后端 — 在「算力后端」中添加" />
           ) : (

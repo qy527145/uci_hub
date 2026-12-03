@@ -132,7 +132,7 @@ export default function ServerOnboarding() {
           </Step>
           <Step n={4} title="验证">
             <p style={{ fontSize: '0.74rem', color: 'var(--slate)', margin: 0 }}>
-              不需要探活：连接本身就是在职证明。连接断开即视为容量减少，算力机会按指数退避重连；
+              不需要探活：连接本身就是在职证明。连接断开即视为并发上限减少，算力机会按指数退避重连；
               本机重启后所有算力机会自动回来。
             </p>
           </Step>

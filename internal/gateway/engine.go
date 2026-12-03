@@ -26,14 +26,19 @@ type EngineConfig struct {
 	// LastPath remembers the executable after the console switches the engine
 	// off (which clears Path). Enabled clears it again, so it is only
 	// meaningful while Path is empty.
-	LastPath     string            `json:"last_path,omitempty" toml:"-"`
-	Path         string            `json:"path" toml:"path"`
-	Args         []string          `json:"args,omitempty" toml:"args"`
-	Env          []string          `json:"env,omitempty" toml:"env"`
-	Type         string            `json:"type,omitempty" toml:"type"`
-	Options      map[string]string `json:"options,omitempty" toml:"options"`
-	MaxSessions  int               `json:"max_sessions,omitempty" toml:"max_sessions"`
-	ReadyTimeout time.Duration     `json:"ready_timeout,omitempty" toml:"-"`
+	LastPath string            `json:"last_path,omitempty" toml:"-"`
+	Path     string            `json:"path" toml:"path"`
+	Args     []string          `json:"args,omitempty" toml:"args"`
+	Env      []string          `json:"env,omitempty" toml:"env"`
+	Type     string            `json:"type,omitempty" toml:"type"`
+	Options  map[string]string `json:"options,omitempty" toml:"options"`
+	// Weight is relative, like a backend's, so the weighted scheduler can pick
+	// between this Gateway's own engine and the backends it dials.
+	Weight int `json:"weight,omitempty" toml:"weight"`
+	// MaxSessions is how many sessions this engine serves at once (0 = no
+	// limit). It is the seat count the console draws and the queue bound.
+	MaxSessions  int           `json:"max_sessions,omitempty" toml:"max_sessions"`
+	ReadyTimeout time.Duration `json:"ready_timeout,omitempty" toml:"-"`
 }
 
 // Enabled reports whether the Gateway is configured to spawn engines.

@@ -317,6 +317,7 @@ func (g *Server) apiBackends(rw http.ResponseWriter, r *http.Request) {
 				Name:        b.Name(),
 				EngineType:  b.EngineType(),
 				MaxSessions: b.MaxSessions(),
+				Weight:      b.Weight(),
 				Sessions:    b.Load(),
 				Available:   b.Available(),
 				Local:       b.Local(),

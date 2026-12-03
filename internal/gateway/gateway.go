@@ -254,6 +254,7 @@ func (g *Server) rebuildLocalLocked(cfg EngineConfig) {
 	local.failures, local.lastError = 0, ""
 	local.cfg.Name = displayName(cfg.Name)
 	local.cfg.EngineType = cfg.Type
+	local.cfg.Weight = cfg.Weight
 	local.cfg.MaxSessions = cfg.MaxSessions
 	local.mu.Unlock()
 	// Switch-on and switch-off keep the same row, so a stale row can never be

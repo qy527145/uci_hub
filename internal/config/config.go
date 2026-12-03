@@ -120,6 +120,7 @@ type engineFile struct {
 	Type         string            `toml:"type"`
 	Options      map[string]string `toml:"options"`
 	MaxSessions  int               `toml:"max_sessions"`
+	Weight       int               `toml:"weight"`
 	ReadyTimeout string            `toml:"ready_timeout"`
 }
 
@@ -213,6 +214,7 @@ func LoadGateway(path string) (gateway.Config, error) {
 		Type:        f.Engine.Type,
 		Options:     f.Engine.Options,
 		MaxSessions: f.Engine.MaxSessions,
+		Weight:      f.Engine.Weight,
 	}
 	var err error
 	if cfg.Engine.ReadyTimeout, err = parseDur(f.Engine.ReadyTimeout, 0); err != nil {
@@ -462,6 +464,7 @@ func WriteGatewayConfig(path string, cfg gateway.Config) error {
 			Type:        cfg.Engine.Type,
 			Options:     cfg.Engine.Options,
 			MaxSessions: cfg.Engine.MaxSessions,
+			Weight:      cfg.Engine.Weight,
 		},
 		Upstream: upstreamFile{
 			URL:    cfg.Upstream.URL,

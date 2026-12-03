@@ -12,6 +12,7 @@ export interface BackendStatus {
   engine_type: string
   max_sessions?: number
   sessions: number
+  weight?: number
   available: boolean
   local?: boolean
   disabled?: boolean
@@ -32,6 +33,7 @@ export interface EngineConfig {
   env?: string[]
   options?: Record<string, string>
   max_sessions?: number
+  weight?: number
   ready_timeout?: number
 }
 

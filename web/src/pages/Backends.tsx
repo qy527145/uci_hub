@@ -142,6 +142,7 @@ export default function Backends() {
     env: e.env,
     options: e.options,
     max_sessions: Number(e.max_sessions) || 0,
+    weight: Number(e.weight) || 1,
   })
 
   const submitEngine = async () => {
@@ -240,6 +241,9 @@ export default function Backends() {
             <Field label="并发上限">
               <span style={{ fontSize: '0.8rem' }}>{engine.max_sessions ? engine.max_sessions : '不限'}</span>
             </Field>
+            <Field label="权重">
+              <span style={{ fontSize: '0.8rem' }}>{engine.weight || 1}</span>
+            </Field>
           </div>
         ) : (
           <>
@@ -261,6 +265,9 @@ export default function Backends() {
                 <Field label="并发上限">
                   <span style={{ fontSize: '0.8rem' }}>{engine.max_sessions ? engine.max_sessions : '不限'}</span>
                 </Field>
+                <Field label="权重">
+                  <span style={{ fontSize: '0.8rem' }}>{engine.weight || 1}</span>
+                </Field>
               </div>
             )}
           </>
@@ -272,9 +279,9 @@ export default function Backends() {
         subtitle="静态下游，或由算力机主动拨入的 provider 节点。静态修改立即生效并持久化。"
         actions={<Button variant="primary" onClick={() => setOpen(true)}>+ 添加后端</Button>}
       >
-        <Table headers={['名称', '地址', '来源', '容量', '健康', '状态', '启用', '操作']}>
+        <Table headers={['名称', '地址', '来源', '并发上限', '权重', '健康', '状态', '启用', '操作']}>
           {list.length === 0 ? (
-            <EmptyRow colSpan={8} text="尚无后端 — 配置本地引擎，或添加另一台 Gateway" />
+            <EmptyRow colSpan={9} text="尚无后端 — 配置本地引擎，或添加另一台 Gateway" />
           ) : (
             list.map((b) => (
               <tr key={b.addr}>
@@ -292,6 +299,7 @@ export default function Backends() {
                 <Td>
                   <CapacityGrid used={b.sessions} max={b.max_sessions} />
                 </Td>
+                <Td mono>{b.weight ?? 1}</Td>
                 <Td>
                   {b.healthy === false ? (
                     <Badge tone="clay" >异常</Badge>
@@ -364,7 +372,7 @@ export default function Backends() {
             />
           </Field>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-            <Field label="权重" hint="加权调度时使用">
+            <Field label="权重" hint="相对值，默认 1；只有「权重」调度器会按比例选它">
               <Input
                 value={form.weightStr}
                 onChange={(e) => setForm({ ...form, weightStr: e.target.value })}
@@ -372,7 +380,7 @@ export default function Backends() {
               />
             </Field>
           </div>
-          <Field label="最大会话数" hint="0 表示不限制">
+          <Field label="并发上限" hint="同时在用这个后端的会话数上限，0 表示不限制">
             <Input value={form.maxStr} onChange={(e) => setForm({ ...form, maxStr: e.target.value })} inputMode="numeric" />
           </Field>
           <Field label="访问 token（可选）">
@@ -419,6 +427,13 @@ export default function Backends() {
             <Input
               value={String(engineForm.max_sessions ?? 0)}
               onChange={(e) => setEngineForm({ ...engineForm, max_sessions: Number(e.target.value) || 0 })}
+              inputMode="numeric"
+            />
+          </Field>
+          <Field label="权重" hint="相对值，默认 1；只有「权重」调度器会按比例在本地引擎和下游后端之间选择">
+            <Input
+              value={String(engineForm.weight ?? 1)}
+              onChange={(e) => setEngineForm({ ...engineForm, weight: Number(e.target.value) || 0 })}
               inputMode="numeric"
             />
           </Field>

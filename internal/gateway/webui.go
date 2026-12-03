@@ -172,16 +172,18 @@ type BackendStatus struct {
 	EngineType string `json:"engine_type"`
 	// MaxSessions is the backend's seat limit (0 = unlimited), so the console
 	// can draw the real capacity instead of a guess.
-	MaxSessions int    `json:"max_sessions,omitempty"`
-	Sessions    int    `json:"sessions"`
-	Available   bool   `json:"available"`
-	Local       bool   `json:"local,omitempty"`
-	Disabled    bool   `json:"disabled,omitempty"`
-	Provider    bool   `json:"provider,omitempty"`
-	Slots       int    `json:"slots,omitempty"`
-	Healthy     bool   `json:"healthy"`
-	LastProbe   string `json:"last_probe,omitempty"`
-	LastError   string `json:"last_error,omitempty"`
+	MaxSessions int `json:"max_sessions,omitempty"`
+	// Weight is the relative pick weight (see BackendConfig.Weight).
+	Weight    int    `json:"weight,omitempty"`
+	Sessions  int    `json:"sessions"`
+	Available bool   `json:"available"`
+	Local     bool   `json:"local,omitempty"`
+	Disabled  bool   `json:"disabled,omitempty"`
+	Provider  bool   `json:"provider,omitempty"`
+	Slots     int    `json:"slots,omitempty"`
+	Healthy   bool   `json:"healthy"`
+	LastProbe string `json:"last_probe,omitempty"`
+	LastError string `json:"last_error,omitempty"`
 }
 
 func (g *Server) statusSnapshot() StatusSnapshot {
@@ -217,6 +219,7 @@ func (g *Server) statusSnapshot() StatusSnapshot {
 			Addr:        b.Addr(),
 			EngineType:  b.EngineType(),
 			MaxSessions: b.MaxSessions(),
+			Weight:      b.Weight(),
 			Sessions:    b.Load(),
 			Available:   b.Available(),
 			Local:       b.Local(),

@@ -15,12 +15,15 @@ import (
 type BackendConfig struct {
 	// Name is the operator-visible label shown in the console. It carries no
 	// scheduling meaning; Addr remains the identity.
-	Name        string `toml:"name" json:"name,omitempty"`
-	Addr        string `toml:"addr" json:"addr"`
-	EngineType  string `toml:"engine_type" json:"engine_type,omitempty"`
-	Token       string `toml:"token" json:"token,omitempty"`
-	Weight      int    `toml:"weight" json:"weight,omitempty"`
-	MaxSessions int    `toml:"max_sessions" json:"max_sessions,omitempty"`
+	Name       string `toml:"name" json:"name,omitempty"`
+	Addr       string `toml:"addr" json:"addr"`
+	EngineType string `toml:"engine_type" json:"engine_type,omitempty"`
+	Token      string `toml:"token" json:"token,omitempty"`
+	// Weight is relative: under the weighted scheduler a backend is picked with
+	// probability proportional to its weight among those not yet full. Values
+	// below 1 are treated as 1, so every backend keeps a chance to be chosen.
+	Weight      int `toml:"weight" json:"weight,omitempty"`
+	MaxSessions int `toml:"max_sessions" json:"max_sessions,omitempty"`
 }
 
 // PolicyConfig selects mechanism implementations. Every knob is a string so
