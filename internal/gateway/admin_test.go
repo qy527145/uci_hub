@@ -119,6 +119,73 @@ func TestAdminBackendCRUDAndPersistence(t *testing.T) {
 	}
 }
 
+func TestAdminEngineEditWithoutToken(t *testing.T) {
+	stateFile := filepath.Join(t.TempDir(), "state.json")
+	enginePath := testutil.FakeEngine(t)
+	put := func(url string, cfg gateway.EngineConfig) int {
+		t.Helper()
+		body, _ := json.Marshal(cfg)
+		req, _ := http.NewRequest(http.MethodPut, url+"/api/engine", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("put engine: %v", err)
+		}
+		if res.StatusCode != http.StatusOK {
+			b, _ := io.ReadAll(res.Body)
+			t.Logf("put engine %d: %s", res.StatusCode, b)
+		}
+		res.Body.Close()
+		return res.StatusCode
+	}
+
+	// Seeded through the admin API on a token-protected Gateway (e.g. gateway.toml
+	// with an engine), then restarted tokenless on the same state file.
+	seedCfg := gateway.DefaultConfig()
+	seedCfg.Listen = "127.0.0.1:0"
+	seedCfg.Token = "tok"
+	seed, err := gateway.NewWithState(seedCfg, testutil.DiscardLog(), stateFile)
+	if err != nil {
+		t.Fatalf("new gateway: %v", err)
+	}
+	orig := gateway.EngineConfig{Path: enginePath, Type: "fakefish", MaxSessions: 4}
+	if err := seed.SetEngine(orig); err != nil {
+		t.Fatalf("seed engine: %v", err)
+	}
+	_ = seed.Close()
+
+	base2, stop2 := startAdminGateway(t, stateFile)
+	defer stop2()
+	var got gateway.EngineConfig
+	getJSON(t, base2+"/api/engine", &got)
+	if got.Path != enginePath {
+		t.Fatalf("seeded engine = %+v", got)
+	}
+
+	// The console keeps sending the whole config. A label edit is accepted
+	// without a token...
+	edited := got
+	edited.Name = "box-1"
+	if code := put(base2, edited); code != http.StatusOK {
+		t.Fatalf("display-only edit without token = %d, want 200", code)
+	}
+	// ...but swapping the executable is still refused.
+	swapped := edited
+	swapped.Path = enginePath + ".other"
+	if code := put(base2, swapped); code != http.StatusForbidden {
+		t.Fatalf("path change without token = %d, want 403", code)
+	}
+	stop2()
+
+	base3, stop3 := startAdminGateway(t, stateFile)
+	defer stop3()
+	var list []gateway.BackendStatus
+	getJSON(t, base3+"/api/backends", &list)
+	if len(list) != 1 || !list[0].Local || list[0].Name != "box-1" {
+		t.Fatalf("local backend name not applied: %+v", list)
+	}
+}
+
 func TestAdminReservedEndpoints(t *testing.T) {
 	base, stop := startAdminGateway(t, "")
 	defer stop()

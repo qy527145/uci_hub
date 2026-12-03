@@ -265,23 +265,26 @@ func (g *Server) apiStatus(rw http.ResponseWriter, r *http.Request) {
 	writeJSON(rw, http.StatusOK, g.statusSnapshot())
 }
 
-// apiEngine reads or replaces the local engine configuration. Writing is
-// refused while no token is configured: an unauthenticated endpoint that
-// accepts an executable path is remote code execution by design.
+// apiEngine reads or replaces the local engine configuration. An endpoint that
+// accepts an executable path is remote code execution by design, so changes to
+// the spawn config require a token. A tokenless Gateway still accepts edits
+// that keep Path, Args, Env and Options exactly as configured (see
+// EngineConfig.SameSpawn), so the Name label on this Gateway's own engine stays
+// editable from the console.
 func (g *Server) apiEngine(rw http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
 		writeJSON(rw, http.StatusOK, g.LocalEngine())
 	case http.MethodPut:
-		if g.cfg.Token == "" {
-			writeJSON(rw, http.StatusForbidden, map[string]string{
-				"error": "set a token before managing the engine over the API",
-			})
-			return
-		}
 		var cfg EngineConfig
 		if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
 			writeJSON(rw, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		if g.cfg.Token == "" && !cfg.SameSpawn(g.LocalEngine()) {
+			writeJSON(rw, http.StatusForbidden, map[string]string{
+				"error": "changing engine path, args, env or options requires a token",
+			})
 			return
 		}
 		if err := g.SetEngine(cfg); err != nil {
@@ -423,8 +426,8 @@ func (g *Server) apiGuide(rw http.ResponseWriter, r *http.Request) {
 		// init writes shell.toml beside the binary; the GUI can then load the
 		// binary with no arguments. Token is left as a placeholder, as it is
 		// in the other guide commands.
-		"init_cmd": "./uci_shell init --addr " + wsURL + tokenPlaceholder(g.cfg.Token),
-		"run_cmd":  "./uci_shell",
+		"init_cmd":     "./uci_shell init --addr " + wsURL + tokenPlaceholder(g.cfg.Token),
+		"run_cmd":      "./uci_shell",
 		"version":      protocolVersion(),
 		"downloads":    listDownloads("uci_shell"),
 		"reservations": []string{"billing", "tenants"},
