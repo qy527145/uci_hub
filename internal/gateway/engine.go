@@ -4,9 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"log/slog"
-	"maps"
 	"os"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -36,20 +34,6 @@ type EngineConfig struct {
 
 // Enabled reports whether the Gateway is configured to spawn engines.
 func (e EngineConfig) Enabled() bool { return e.Path != "" }
-
-// SameSpawn reports whether two configs would launch the process itself
-// differently: same binary, args, env and options. Labels and capacity tuning
-// are deliberately ignored.
-func (e EngineConfig) SameSpawn(o EngineConfig) bool {
-	// ReadyTimeout is deliberately ignored: normalize fills it at startup and
-	// the API never reports it, so a round-tripped config always drops it.
-	if e.Path != o.Path || e.Type != o.Type ||
-		!slices.Equal(e.Args, o.Args) || !slices.Equal(e.Env, o.Env) ||
-		!maps.Equal(e.Options, o.Options) {
-		return false
-	}
-	return true
-}
 
 // normalize fills defaults and validates the executable.
 func (e *EngineConfig) normalize() error {

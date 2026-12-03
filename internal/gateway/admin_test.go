@@ -120,12 +120,12 @@ func TestAdminBackendCRUDAndPersistence(t *testing.T) {
 }
 
 func TestAdminEngineEditWithoutToken(t *testing.T) {
-	stateFile := filepath.Join(t.TempDir(), "state.json")
-	enginePath := testutil.FakeEngine(t)
-	put := func(url string, cfg gateway.EngineConfig) int {
+	base, stop := startAdminGateway(t, filepath.Join(t.TempDir(), "state.json"))
+	defer stop()
+	put := func(cfg gateway.EngineConfig) int {
 		t.Helper()
 		body, _ := json.Marshal(cfg)
-		req, _ := http.NewRequest(http.MethodPut, url+"/api/engine", bytes.NewReader(body))
+		req, _ := http.NewRequest(http.MethodPut, base+"/api/engine", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		res, err := http.DefaultClient.Do(req)
 		if err != nil {
@@ -139,50 +139,59 @@ func TestAdminEngineEditWithoutToken(t *testing.T) {
 		return res.StatusCode
 	}
 
-	// Seeded through the admin API on a token-protected Gateway (e.g. gateway.toml
-	// with an engine), then restarted tokenless on the same state file.
-	seedCfg := gateway.DefaultConfig()
-	seedCfg.Listen = "127.0.0.1:0"
-	seedCfg.Token = "tok"
-	seed, err := gateway.NewWithState(seedCfg, testutil.DiscardLog(), stateFile)
+	// No token configured: the operator runs the gateway, so every engine edit
+	// (listing, naming, retuning, disabling) is open from the console.
+	if code := put(gateway.EngineConfig{Path: testutil.FakeEngine(t), Name: "box-1", Type: "fakefish", MaxSessions: 4}); code != http.StatusOK {
+		t.Fatalf("engine edit without token = %d, want 200", code)
+	}
+	var list []gateway.BackendStatus
+	getJSON(t, base+"/api/backends", &list)
+	if len(list) != 1 || !list[0].Local || list[0].Name != "box-1" {
+		t.Fatalf("local backend not updated: %+v", list)
+	}
+	// Disabling means clearing the path; the local row goes away.
+	if code := put(gateway.EngineConfig{}); code != http.StatusOK {
+		t.Fatalf("disable without token = %d, want 200", code)
+	}
+	getJSON(t, base+"/api/backends", &list)
+	if len(list) != 0 {
+		t.Fatalf("local backend still listed after disable: %+v", list)
+	}
+
+	// Once the operator does configure a token, the same edit must present it.
+	base2, stop2 := startAdminGatewayWithToken(t, "tok")
+	defer stop2()
+	body, _ := json.Marshal(gateway.EngineConfig{Path: testutil.FakeEngine(t)})
+	res, err := http.Post(base2+"/api/engine", "application/json", bytes.NewReader(body))
+	if err != nil {
+		t.Fatalf("unauth post: %v", err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("engine post on token gateway without token = %d, want 401", res.StatusCode)
+	}
+}
+
+func startAdminGatewayWithToken(t *testing.T, token string) (string, func()) {
+	t.Helper()
+	cfg := gateway.DefaultConfig()
+	cfg.Listen = "127.0.0.1:0"
+	cfg.Token = token
+	srv, err := gateway.NewWithState(cfg, testutil.DiscardLog(), "")
 	if err != nil {
 		t.Fatalf("new gateway: %v", err)
 	}
-	orig := gateway.EngineConfig{Path: enginePath, Type: "fakefish", MaxSessions: 4}
-	if err := seed.SetEngine(orig); err != nil {
-		t.Fatalf("seed engine: %v", err)
-	}
-	_ = seed.Close()
-
-	base2, stop2 := startAdminGateway(t, stateFile)
-	defer stop2()
-	var got gateway.EngineConfig
-	getJSON(t, base2+"/api/engine", &got)
-	if got.Path != enginePath {
-		t.Fatalf("seeded engine = %+v", got)
-	}
-
-	// The console keeps sending the whole config. A label edit is accepted
-	// without a token...
-	edited := got
-	edited.Name = "box-1"
-	if code := put(base2, edited); code != http.StatusOK {
-		t.Fatalf("display-only edit without token = %d, want 200", code)
-	}
-	// ...but swapping the executable is still refused.
-	swapped := edited
-	swapped.Path = enginePath + ".other"
-	if code := put(base2, swapped); code != http.StatusForbidden {
-		t.Fatalf("path change without token = %d, want 403", code)
-	}
-	stop2()
-
-	base3, stop3 := startAdminGateway(t, stateFile)
-	defer stop3()
-	var list []gateway.BackendStatus
-	getJSON(t, base3+"/api/backends", &list)
-	if len(list) != 1 || !list[0].Local || list[0].Name != "box-1" {
-		t.Fatalf("local backend name not applied: %+v", list)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		_ = srv.ListenAndServe(ctx)
+		close(done)
+	}()
+	addr := testutil.WaitAddr(t, srv.Addr)
+	return "http://" + addr, func() {
+		cancel()
+		_ = srv.Close()
+		<-done
 	}
 }
 

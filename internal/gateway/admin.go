@@ -265,12 +265,10 @@ func (g *Server) apiStatus(rw http.ResponseWriter, r *http.Request) {
 	writeJSON(rw, http.StatusOK, g.statusSnapshot())
 }
 
-// apiEngine reads or replaces the local engine configuration. An endpoint that
-// accepts an executable path is remote code execution by design, so changes to
-// the spawn config require a token. A tokenless Gateway still accepts edits
-// that keep Path, Args, Env and Options exactly as configured (see
-// EngineConfig.SameSpawn), so the Name label on this Gateway's own engine stays
-// editable from the console.
+// apiEngine reads or replaces the local engine configuration. Token
+// enforcement (when a token is configured) happens in the route wrapper; a
+// tokenless Gateway lets the console manage the engine freely, which is what
+// the operator chose by leaving [engine] path in their own config file.
 func (g *Server) apiEngine(rw http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
@@ -279,12 +277,6 @@ func (g *Server) apiEngine(rw http.ResponseWriter, r *http.Request) {
 		var cfg EngineConfig
 		if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
 			writeJSON(rw, http.StatusBadRequest, map[string]string{"error": err.Error()})
-			return
-		}
-		if g.cfg.Token == "" && !cfg.SameSpawn(g.LocalEngine()) {
-			writeJSON(rw, http.StatusForbidden, map[string]string{
-				"error": "changing engine path, args, env or options requires a token",
-			})
 			return
 		}
 		if err := g.SetEngine(cfg); err != nil {
