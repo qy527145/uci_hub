@@ -6,6 +6,46 @@ import type { BackendConfig, BackendStatus, EngineConfig } from '../types'
 const emptyEngine: EngineConfig = { name: '', path: '', type: '', max_sessions: 4 }
 const emptyBackend = { name: '', addr: '', token: '', weight: 1, max_sessions: 0, weightStr: '1', maxStr: '0' }
 
+// PillSwitch is the enable/disable pill used for the local engine row.
+function PillSwitch({ on, busy, onChange }: { on: boolean; busy?: boolean; onChange: (on: boolean) => void }) {
+  const tone = on ? 'var(--baize)' : 'var(--slate)'
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={on}
+      aria-label={on ? '禁用本地引擎' : '启用本地引擎'}
+      disabled={busy}
+      onClick={() => onChange(!on)}
+      style={{
+        position: 'relative',
+        display: 'inline-flex',
+        alignItems: 'center',
+        width: 46,
+        height: 24,
+        padding: 2,
+        borderRadius: 999,
+        border: `1px solid ${tone}55`,
+        background: on ? 'var(--baize-soft)' : 'rgba(119,128,143,.12)',
+        cursor: busy ? 'wait' : 'pointer',
+        opacity: busy ? 0.6 : 1,
+        transition: 'background .15s, border-color .15s',
+      }}
+    >
+      <span
+        style={{
+          width: 18,
+          height: 18,
+          borderRadius: '50%',
+          background: on ? 'var(--baize)' : 'var(--slate)',
+          transform: on ? 'translateX(22px)' : 'translateX(0)',
+          transition: 'transform .15s',
+        }}
+      />
+    </button>
+  )
+}
+
 export default function Backends() {
   const [list, setList] = useState<BackendStatus[]>([])
   const [engine, setEngine] = useState<EngineConfig>(emptyEngine)
@@ -13,6 +53,7 @@ export default function Backends() {
   const [engineOpen, setEngineOpen] = useState(false)
   const [saving, setSaving] = useState(false)
   const [engineSaving, setEngineSaving] = useState(false)
+  const [localSaving, setLocalSaving] = useState(false)
   const [form, setForm] = useState<BackendConfig & { weightStr: string; maxStr: string }>(emptyBackend)
   const [engineForm, setEngineForm] = useState<EngineConfig>(emptyEngine)
   const toast = useToast()
@@ -90,18 +131,22 @@ export default function Backends() {
     setEngineOpen(true)
   }
 
+  // The spawn fields stay as configured; type is preserved so configs that set
+  // it for engine-type affinity keep working.
+  const enginePayload = (e: EngineConfig, path: string): EngineConfig => ({
+    name: e.name?.trim() || undefined,
+    path,
+    type: e.type?.trim() || undefined,
+    args: e.args,
+    env: e.env,
+    options: e.options,
+    max_sessions: Number(e.max_sessions) || 0,
+  })
+
   const submitEngine = async () => {
     setEngineSaving(true)
     try {
-      const saved = await api.engine.set({
-        ...engineForm,
-        name: engineForm.name?.trim() || undefined,
-        path: engineForm.path?.trim() ?? '',
-        // Type stays out of the form but is preserved on save, so configs that
-        // set it for engine-type affinity keep working.
-        type: engine.type?.trim() || undefined,
-        max_sessions: Number(engineForm.max_sessions) || 0,
-      })
+      const saved = await api.engine.set(enginePayload(engineForm, engineForm.path?.trim() ?? ''))
       setEngine(saved)
       toast.show(saved.path ? '本地引擎已保存' : '本地引擎已关闭')
       setEngineOpen(false)
@@ -110,6 +155,25 @@ export default function Backends() {
       toast.show(e instanceof Error ? e.message : '保存失败', 'clay')
     } finally {
       setEngineSaving(false)
+    }
+  }
+
+  // The backend marked "local" is this Gateway's own engine backend: it can be
+  // switched off without losing the engine config, and switched back on.
+  const localOn = !!engine.path
+  const localBusy = engineSaving || localSaving
+
+  const toggleLocal = async (on: boolean) => {
+    setLocalSaving(true)
+    try {
+      const saved = await api.engine.set(enginePayload(engine, on ? engine.disabled_path?.trim() || '' : ''))
+      setEngine(saved)
+      toast.show(on ? '本地引擎已启用' : '本地引擎已禁用')
+      load()
+    } catch (e) {
+      toast.show(e instanceof Error ? e.message : '切换失败', 'clay')
+    } finally {
+      setLocalSaving(false)
     }
   }
 
@@ -148,9 +212,9 @@ export default function Backends() {
         subtitle="静态下游，或由算力机主动拨入的 provider 节点。静态修改立即生效并持久化。"
         actions={<Button variant="primary" onClick={() => setOpen(true)}>+ 添加后端</Button>}
       >
-        <Table headers={['名称', '地址', '来源', '容量', '健康', '状态', '操作']}>
+        <Table headers={['名称', '地址', '来源', '容量', '健康', '状态', '启用', '操作']}>
           {list.length === 0 ? (
-            <EmptyRow colSpan={7} text="尚无后端 — 配置本地引擎，或添加另一台 Gateway" />
+            <EmptyRow colSpan={8} text="尚无后端 — 配置本地引擎，或添加另一台 Gateway" />
           ) : (
             list.map((b) => (
               <tr key={b.addr}>
@@ -186,6 +250,13 @@ export default function Backends() {
                   )}
                 </Td>
                 <Td>{b.available ? <Badge tone="baize">可用</Badge> : <Badge tone="clay">满载</Badge>}</Td>
+                <Td>
+                  {b.local ? (
+                    <PillSwitch on={localOn} busy={localBusy} onChange={toggleLocal} />
+                  ) : (
+                    <span style={{ fontSize: '0.7rem', color: 'var(--slate)' }}>—</span>
+                  )}
+                </Td>
                 <Td>
                   <div style={{ display: 'flex', gap: 6 }}>
                     <Button disabled={b.local} onClick={() => probe(b.addr)}>
