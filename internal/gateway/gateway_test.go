@@ -571,3 +571,28 @@ func TestGatewayProviderLinkLossRecovers(t *testing.T) {
 		t.Fatal("recovered session did not search")
 	}
 }
+
+// TestGatewayForwardsEngineStderr covers engines that report results on stderr:
+// Pikafish's bench summary goes there, and before forwarding it the Gateway kept
+// it in its own debug log, so a remote client never saw it.
+func TestGatewayForwardsEngineStderr(t *testing.T) {
+	gwAddr, stopGW := startEngineGateway(t, testutil.FakeEngine(t))
+	defer stopGW()
+
+	c := dial(t, gwAddr)
+	c.Send("bench")
+	line, ok := testutil.WaitLine(c.Lines(), 5*time.Second, func(s string) bool {
+		return strings.Contains(s, "Total time (ms)")
+	})
+	if !ok {
+		t.Fatal("engine stderr never reached the client")
+	}
+	if !strings.HasPrefix(line, "info string ") {
+		t.Fatalf("stderr line is not protocol-safe: %q", line)
+	}
+	if _, ok := testutil.WaitLine(c.Lines(), 5*time.Second, func(s string) bool {
+		return strings.Contains(s, "Nodes searched")
+	}); !ok {
+		t.Fatal("only the first stderr line arrived")
+	}
+}

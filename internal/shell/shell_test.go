@@ -293,3 +293,32 @@ func TestShellQuitWithoutSearchIsPrompt(t *testing.T) {
 		t.Fatalf("quit took %s", d)
 	}
 }
+
+// TestShellFlushesBenchSummaryOnQuit covers `printf 'uci\nbench\nquit\n' |
+// uci_shell`: quit arrives while bench is still running and the summary is the
+// last thing it produces, so it must survive the exit. Pikafish writes that
+// summary on stderr, which the Gateway forwards as info string lines.
+func TestShellFlushesBenchSummaryOnQuit(t *testing.T) {
+	gwAddr, stopGW := startGatewayAt(t, "127.0.0.1:0")
+	defer stopGW()
+
+	p := runShell(t, gwAddr)
+	write(t, p, "uci")
+	if _, ok := testutil.WaitLine(p.out, 5*time.Second, uci.IsUCIOK); !ok {
+		t.Fatal("no uciok")
+	}
+	write(t, p, "bench")
+	write(t, p, "quit")
+
+	got, ok := testutil.CollectUntil(p.out, 10*time.Second, func(s string) bool {
+		return strings.Contains(s, "Total time (ms)")
+	})
+	if !ok {
+		t.Fatalf("bench summary discarded on quit: %q", got)
+	}
+	select {
+	case <-p.done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("shell did not exit after bench")
+	}
+}

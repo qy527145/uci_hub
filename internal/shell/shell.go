@@ -68,9 +68,14 @@ func (c *Config) Validate() error {
 
 const maxPending = 4096
 
-// drainTimeout bounds how long the shell keeps the connection open after stdin
-// closes, waiting for an answer to the last command it was given.
+// drainTimeout bounds how long the shell waits for the engine to become idle
+// after stdin closes or a scripted quit arrives.
 const drainTimeout = 15 * time.Second
+
+// flushGrace lets output that travels a separate path catch up. An engine's
+// stderr is copied by exec on its own goroutine, so a bench summary can arrive
+// just after the readyok that says the engine is done.
+const flushGrace = 150 * time.Millisecond
 
 // runner coordinates stdin, the reconnecting network client, and stdout.
 type runner struct {
@@ -89,8 +94,14 @@ type runner struct {
 	pending    []string
 	lostAt     time.Time
 	warned     bool
-	// searching is true between a `go` and the matching `bestmove`, so closing
-	// stdin can wait for the answer instead of throwing it away.
+	// ready receives one token per readyok, so a scripted exit can wait for the
+	// engine to finish everything it was sent.
+	ready chan struct{}
+	// lastOutput is when the backend last spoke; the flush grace measures from
+	// it so a late burst is not cut in half.
+	lastOutput time.Time
+	// searching is true between a `go` and the matching `bestmove`; kept so the
+	// shell knows an answer is still owed.
 	searching bool
 	// servedLocal records handshake commands answered by the local fallback.
 	// Once a real connection arrives they are replayed, so the GUI is handed
@@ -137,6 +148,7 @@ func Run(ctx context.Context, cfg Config, stdin io.Reader, stdout, stderr io.Wri
 		errOut:       stderr,
 		tracker:      session.NewTracker(),
 		scripted:     !stdinIsTerminal(stdin),
+		ready:        make(chan struct{}, 1),
 		done:         make(chan struct{}),
 		firstAttempt: make(chan struct{}),
 		startedAt:    time.Now(),
@@ -180,11 +192,10 @@ func Run(ctx context.Context, cfg Config, stdin io.Reader, stdout, stderr io.Wri
 			return ctx.Err()
 		case line, ok := <-lines:
 			if !ok {
-				// stdin closed. A piped or scripted caller usually has a search
-				// in flight; exiting now would throw its answer away. Hold the
-				// link open until the engine speaks, or the drain budget runs
-				// out.
-				r.drain()
+				// stdin closed. A piped or scripted caller usually has work in
+				// flight; exiting now would throw its answer away. Wait for the
+				// engine to report idle, bounded by drainTimeout.
+				r.waitIdle()
 				r.stop()
 				return <-readErr
 			}
@@ -194,7 +205,7 @@ func Run(ctx context.Context, cfg Config, stdin io.Reader, stdout, stderr io.Wri
 				// answer instead of dropping it. Interactively there is nobody
 				// left to read the output, so quit stays immediate.
 				if r.scripted {
-					r.drain()
+					r.waitIdle()
 				}
 				r.stop()
 				return nil
@@ -217,19 +228,40 @@ func stdinIsTerminal(r io.Reader) bool {
 	return info.Mode()&os.ModeCharDevice != 0
 }
 
-// drain waits for an in-flight search to finish before the shell exits. It
-// returns immediately when nothing is running.
-func (r *runner) drain() {
+// waitIdle asks the engine `isready` and waits for `readyok`. Engines process
+// commands in order, and synchronous commands such as Pikafish's bench answer
+// only once they finish, so this waits out exactly the work the script queued —
+// a search's bestmove and a bench summary included. Bounded by drainTimeout.
+func (r *runner) waitIdle() {
 	r.mu.Lock()
-	busy := r.searching
-	client := r.client
+	c := r.client
 	r.mu.Unlock()
-	if !busy || client == nil {
+	if c == nil {
 		return
 	}
+	// Drop a stale readyok from an earlier exchange before queueing this one.
+	select {
+	case <-r.ready:
+	default:
+	}
+	if err := c.Send("isready"); err != nil {
+		return
+	}
+	timer := time.NewTimer(drainTimeout)
+	defer timer.Stop()
+	select {
+	case <-r.ready:
+		r.waitQuiet(flushGrace)
+	case <-r.done:
+	case <-timer.C:
+	}
+}
 
-	deadline := time.Now().Add(drainTimeout)
-	tick := time.NewTicker(20 * time.Millisecond)
+// waitQuiet blocks until the backend has been silent for d, capped at one
+// second so a chatty session cannot hold the exit open.
+func (r *runner) waitQuiet(d time.Duration) {
+	deadline := time.Now().Add(time.Second)
+	tick := time.NewTicker(10 * time.Millisecond)
 	defer tick.Stop()
 	for time.Now().Before(deadline) {
 		select {
@@ -238,13 +270,9 @@ func (r *runner) drain() {
 		case <-tick.C:
 		}
 		r.mu.Lock()
-		busy = r.searching
-		alive := r.client == client
+		last := r.lastOutput
 		r.mu.Unlock()
-		if !busy {
-			return
-		}
-		if !alive {
+		if time.Since(last) >= d {
 			return
 		}
 	}
@@ -372,12 +400,19 @@ func (r *runner) markSent(line string) {
 	}
 }
 
-// markOutput clears the searching flag once the engine answers.
+// markOutput records that the backend spoke.
 func (r *runner) markOutput(line string) {
+	r.mu.Lock()
+	r.lastOutput = time.Now()
 	if uci.IsBestMove(line) {
-		r.mu.Lock()
 		r.searching = false
-		r.mu.Unlock()
+	}
+	r.mu.Unlock()
+	if uci.IsReadyOK(line) {
+		select {
+		case r.ready <- struct{}{}:
+		default:
+		}
 	}
 }
 

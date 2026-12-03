@@ -1,10 +1,12 @@
 package gateway
 
 import (
+	"bytes"
 	"fmt"
 	"log/slog"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"uci_hub/internal/engine"
@@ -62,41 +64,155 @@ func (e *EngineConfig) normalize() error {
 
 // localClient adapts an engine.Engine (stdio) to the Gateway's backend client
 // surface, exactly like a Shell_g would look over uci_net.
-type localClient struct{ eng *engine.Engine }
+type localClient struct {
+	eng   *engine.Engine
+	lines <-chan string
+}
 
 func (c *localClient) Send(line string) error { return c.eng.Send(line) }
-func (c *localClient) Lines() <-chan string   { return c.eng.Lines() }
+func (c *localClient) Lines() <-chan string   { return c.lines }
 func (c *localClient) SessionID() string      { return "" }
 func (c *localClient) Close() error           { return c.eng.Close() }
+
+// stderrBuffer bounds stderr lines queued for the session. Writing to it must
+// never block: the engine writes its diagnostics to stderr, and a stalled
+// writer would stall the engine.
+const stderrBuffer = 256
+
+// stderrForwarder turns an engine's stderr into session output. Some engines
+// report results there rather than on stdout — Pikafish's `bench` summary is the
+// motivating case — and the Gateway is the only place that can turn stderr into
+// protocol lines. Each line is wrapped as `info string`, the UCI channel for
+// free text, so it survives into GUIs instead of being mistaken for a command.
+type stderrForwarder struct {
+	log *slog.Logger
+	out chan string
+
+	mu     sync.Mutex
+	buf    []byte
+	closed bool
+}
+
+func newStderrForwarder(log *slog.Logger) *stderrForwarder {
+	return &stderrForwarder{log: log, out: make(chan string, stderrBuffer)}
+}
+
+func (w *stderrForwarder) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed {
+		return len(p), nil
+	}
+	w.buf = append(w.buf, p...)
+	for {
+		i := bytes.IndexByte(w.buf, '\n')
+		if i < 0 {
+			break
+		}
+		line := strings.TrimRight(string(w.buf[:i]), "\r")
+		w.buf = w.buf[i+1:]
+		w.forward(line)
+	}
+	// A run of bytes with no newline is not worth holding forever.
+	if len(w.buf) > 64<<10 {
+		w.forward(string(w.buf))
+		w.buf = nil
+	}
+	return len(p), nil
+}
+
+// forward queues one line without blocking and without letting a slow client
+// stall the engine.
+func (w *stderrForwarder) forward(line string) {
+	if line == "" {
+		return
+	}
+	w.log.Debug("engine stderr", "line", line)
+	select {
+	case w.out <- "info string " + line:
+	default:
+	}
+}
+
+// finish flushes a trailing unterminated line and closes the channel. Called
+// once the engine process has exited.
+func (w *stderrForwarder) finish() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed {
+		return
+	}
+	if len(w.buf) > 0 {
+		w.forward(string(w.buf))
+		w.buf = nil
+	}
+	w.closed = true
+	close(w.out)
+}
+
+// mergeLines interleaves two output channels into one, closing the result when
+// both inputs are closed.
+func mergeLines(a, b <-chan string) <-chan string {
+	out := make(chan string, stderrBuffer)
+	go func() {
+		defer close(out)
+		for a != nil || b != nil {
+			select {
+			case line, ok := <-a:
+				if !ok {
+					a = nil
+					continue
+				}
+				out <- line
+			case line, ok := <-b:
+				if !ok {
+					b = nil
+					continue
+				}
+				out <- line
+			}
+		}
+	}()
+	return out
+}
 
 // spawnLocal starts one engine process, applies the configured options and
 // waits for readyok. A failed handshake kills the process so a broken engine
 // cannot leak.
 func (g *Server) spawnLocal(cfg EngineConfig) (clientConn, error) {
+	stderr := newStderrForwarder(g.log)
 	eng, err := engine.Start(engine.Config{
 		Path:   cfg.Path,
 		Args:   cfg.Args,
 		Env:    cfg.Env,
-		Stderr: engineLogWriter{g.log},
+		Stderr: stderr,
 	})
 	if err != nil {
 		return nil, err
 	}
+	// stderr is fully copied before exec's Wait returns, so finishing here
+	// flushes the last line before the merged channel closes.
+	go func() {
+		<-eng.Done()
+		stderr.finish()
+	}()
+	lines := mergeLines(eng.Lines(), stderr.out)
+
 	for _, line := range uci.SetOptionLines(cfg.Options) {
 		if err := eng.Send(line); err != nil {
 			_ = eng.Close()
 			return nil, err
 		}
 	}
-	if err := probeReady(eng, cfg.ReadyTimeout); err != nil {
+	if err := probeReady(eng, lines, cfg.ReadyTimeout); err != nil {
 		_ = eng.Close()
 		return nil, err
 	}
-	return &localClient{eng: eng}, nil
+	return &localClient{eng: eng, lines: lines}, nil
 }
 
 // probeReady sends isready and waits for readyok.
-func probeReady(eng *engine.Engine, timeout time.Duration) error {
+func probeReady(eng *engine.Engine, lines <-chan string, timeout time.Duration) error {
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	if err := eng.Send("isready"); err != nil {
@@ -104,7 +220,7 @@ func probeReady(eng *engine.Engine, timeout time.Duration) error {
 	}
 	for {
 		select {
-		case line, ok := <-eng.Lines():
+		case line, ok := <-lines:
 			if !ok {
 				return fmt.Errorf("engine exited before ready")
 			}

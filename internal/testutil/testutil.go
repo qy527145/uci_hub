@@ -43,6 +43,19 @@ while IFS= read -r line; do
       printf 'bestmove e2e4 ponder e7e5\n'
       ;;
     stop) printf 'bestmove e2e4\n' ;;
+    bench)
+      # Pikafish-style bench: progress on stdout, the summary on stderr, and a
+      # pause so a scripted quit that follows immediately races the output.
+      sleep 0.2
+      printf 'info depth 1 score cp 12 nodes 100\n'
+      printf 'bestmove e2e4 ponder e7e5\n'
+      {
+        printf '===========================\n'
+        printf 'Total time (ms) : 10\n'
+        printf 'Nodes searched  : 100\n'
+        printf 'Nodes/second    : 10000\n'
+      } >&2
+      ;;
     quit) exit 0 ;;
     *) : ;;
   esac
