@@ -10,6 +10,7 @@ export interface BackendStatus {
   addr: string
   name?: string
   engine_type: string
+  max_sessions?: number
   sessions: number
   available: boolean
   local?: boolean
@@ -36,6 +37,7 @@ export interface EngineConfig {
 
 export interface Status {
   addr: string
+  init_cmd?: string
   version: string
   uptime_sec: number
   sessions: SessionStatus[]

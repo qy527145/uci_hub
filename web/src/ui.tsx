@@ -150,28 +150,38 @@ export function Dot({ tone }: { tone: 'baize' | 'amber' | 'clay' }) {
 
 /* ── Capacity grid: sessions as board squares ─────────────────────────── */
 
+// CapacityGrid draws one square per seat. With a real limit every seat is
+// drawn; without one (unlimited) it draws used seats plus a few spare, which
+// is a hint rather than a bound.
 export function CapacityGrid({ used, max }: { used: number; max?: number }) {
-  const total = Math.min(Math.max(max ?? Math.max(used, 8), 8), 32)
+  const limited = max !== undefined && max > 0
+  const total = limited ? Math.min(max, 32) : Math.min(Math.max(used + 4, 8), 32)
+  const full = limited && used >= max
   return (
-    <div style={{ display: 'flex', gap: 3, flexWrap: 'wrap', maxWidth: 190 }}>
-      {Array.from({ length: total }, (_, i) => {
-        const filled = i < used
-        return (
-          <span
-            key={i}
-            title={filled ? 'occupied' : 'free'}
-            style={{
-              width: 10,
-              height: 10,
-              borderRadius: 2,
-              background: filled ? 'var(--brass)' : 'transparent',
-              border: `1px solid ${filled ? 'var(--brass)' : 'var(--line-strong)'}`,
-              opacity: filled ? 0.9 : 0.55,
-              transition: 'all .15s ease',
-            }}
-          />
-        )
-      })}
+    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+      <div style={{ display: 'flex', gap: 3, flexWrap: 'wrap', maxWidth: 190 }}>
+        {Array.from({ length: total }, (_, i) => {
+          const filled = i < used
+          return (
+            <span
+              key={i}
+              title={filled ? '占用' : '空闲'}
+              style={{
+                width: 10,
+                height: 10,
+                borderRadius: 2,
+                background: filled ? (full ? 'var(--clay)' : 'var(--brass)') : 'transparent',
+                border: `1px solid ${filled ? (full ? 'var(--clay)' : 'var(--brass)') : 'var(--line-strong)'}`,
+                opacity: filled ? 0.9 : 0.55,
+                transition: 'all .15s ease',
+              }}
+            />
+          )
+        })}
+      </div>
+      <span style={{ fontSize: '0.7rem', color: full ? 'var(--clay)' : 'var(--slate)', fontFamily: 'var(--mono)', whiteSpace: 'nowrap' }}>
+        {limited ? `${used}/${max}` : used > 0 ? `${used}` : '—'}
+      </span>
     </div>
   )
 }

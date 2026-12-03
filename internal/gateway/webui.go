@@ -167,15 +167,18 @@ type BackendStatus struct {
 	Addr       string `json:"addr"`
 	Name       string `json:"name,omitempty"`
 	EngineType string `json:"engine_type"`
-	Sessions   int    `json:"sessions"`
-	Available  bool   `json:"available"`
-	Local      bool   `json:"local,omitempty"`
-	Disabled   bool   `json:"disabled,omitempty"`
-	Provider   bool   `json:"provider,omitempty"`
-	Slots      int    `json:"slots,omitempty"`
-	Healthy    bool   `json:"healthy"`
-	LastProbe  string `json:"last_probe,omitempty"`
-	LastError  string `json:"last_error,omitempty"`
+	// MaxSessions is the backend's seat limit (0 = unlimited), so the console
+	// can draw the real capacity instead of a guess.
+	MaxSessions int    `json:"max_sessions,omitempty"`
+	Sessions    int    `json:"sessions"`
+	Available   bool   `json:"available"`
+	Local       bool   `json:"local,omitempty"`
+	Disabled    bool   `json:"disabled,omitempty"`
+	Provider    bool   `json:"provider,omitempty"`
+	Slots       int    `json:"slots,omitempty"`
+	Healthy     bool   `json:"healthy"`
+	LastProbe   string `json:"last_probe,omitempty"`
+	LastError   string `json:"last_error,omitempty"`
 }
 
 func (g *Server) statusSnapshot() StatusSnapshot {
@@ -208,16 +211,17 @@ func (g *Server) statusSnapshot() StatusSnapshot {
 	for _, b := range backends {
 		healthy, lastProbe, lastErr := b.HealthState()
 		entry := BackendStatus{
-			Addr:       b.Addr(),
-			EngineType: b.EngineType(),
-			Sessions:   b.Load(),
-			Available:  b.Available(),
-			Local:      b.Local(),
-			Disabled:   b.Disabled(),
-			Provider:   b.Provider(),
-			Slots:      b.SlotCount(),
-			Healthy:    healthy,
-			LastError:  lastErr,
+			Addr:        b.Addr(),
+			EngineType:  b.EngineType(),
+			MaxSessions: b.MaxSessions(),
+			Sessions:    b.Load(),
+			Available:   b.Available(),
+			Local:       b.Local(),
+			Disabled:    b.Disabled(),
+			Provider:    b.Provider(),
+			Slots:       b.SlotCount(),
+			Healthy:     healthy,
+			LastError:   lastErr,
 		}
 		if !lastProbe.IsZero() {
 			entry.LastProbe = time.Since(lastProbe).Truncate(time.Second).String()

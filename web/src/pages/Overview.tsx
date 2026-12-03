@@ -133,7 +133,7 @@ export default function Overview({ status }: { status: Status | null }) {
                 <Td>{b.name || '—'}</Td>
                 <Td mono>{b.addr}</Td>
                 <Td>
-                  <CapacityGrid used={b.sessions} />
+                  <CapacityGrid used={b.sessions} max={b.max_sessions} />
                 </Td>
                 <Td mono>{b.sessions}</Td>
                 <Td>

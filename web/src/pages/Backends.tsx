@@ -290,7 +290,7 @@ export default function Backends() {
                   )}
                 </Td>
                 <Td>
-                  <CapacityGrid used={b.sessions} />
+                  <CapacityGrid used={b.sessions} max={b.max_sessions} />
                 </Td>
                 <Td>
                   {b.healthy === false ? (
@@ -309,7 +309,17 @@ export default function Backends() {
                     </div>
                   )}
                 </Td>
-                <Td>{b.available ? <Badge tone="baize">可用</Badge> : <Badge tone="clay">满载</Badge>}</Td>
+                <Td>
+                  {b.disabled ? (
+                    <Badge tone="slate">已禁用</Badge>
+                  ) : b.available ? (
+                    <Badge tone="baize">可用</Badge>
+                  ) : (
+                    <span title={b.max_sessions ? `会话已占满 ${b.sessions}/${b.max_sessions}，新客户端会排队或等超时` : '会话已占满'}>
+                      <Badge tone="clay">满载</Badge>
+                    </span>
+                  )}
+                </Td>
                 <Td>
                   {b.local ? (
                     <PillSwitch on={localOn} busy={localBusy} onChange={toggleLocal} />

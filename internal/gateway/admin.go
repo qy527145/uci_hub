@@ -313,17 +313,18 @@ func (g *Server) apiBackends(rw http.ResponseWriter, r *http.Request) {
 			healthy, lastProbe, lastErr := b.HealthState()
 
 			entry := BackendStatus{
-				Addr:       b.Addr(),
-				Name:       b.Name(),
-				EngineType: b.EngineType(),
-				Sessions:   b.Load(),
-				Available:  b.Available(),
-				Local:      b.Local(),
-				Disabled:   b.Disabled(),
-				Provider:   b.Provider(),
-				Slots:      b.SlotCount(),
-				Healthy:    healthy,
-				LastError:  lastErr,
+				Addr:        b.Addr(),
+				Name:        b.Name(),
+				EngineType:  b.EngineType(),
+				MaxSessions: b.MaxSessions(),
+				Sessions:    b.Load(),
+				Available:   b.Available(),
+				Local:       b.Local(),
+				Disabled:    b.Disabled(),
+				Provider:    b.Provider(),
+				Slots:       b.SlotCount(),
+				Healthy:     healthy,
+				LastError:   lastErr,
 			}
 			if !lastProbe.IsZero() {
 				entry.LastProbe = time.Since(lastProbe).Truncate(time.Second).String()

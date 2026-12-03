@@ -144,6 +144,13 @@ func (b *Backend) SlotCount() int { return len(b.slots) }
 // Addr returns the peer address.
 func (b *Backend) Addr() string { return b.cfg.Addr }
 
+// MaxSessions returns the seat limit (0 = unlimited).
+func (b *Backend) MaxSessions() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.cfg.MaxSessions
+}
+
 // Name returns the operator-visible label, empty when none was set.
 func (b *Backend) Name() string { return b.cfg.Name }
 
