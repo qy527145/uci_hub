@@ -1,9 +1,11 @@
+import { appPath } from './base'
 import type { BackendConfig, BackendStatus, BillingInfo, EngineConfig, Guide, Policy, ServerGuide, Status, TenantsInfo } from './types'
 
 const token = new URLSearchParams(location.search).get('token') ?? ''
 
 function url(path: string): string {
-  return token ? `${path}${path.includes('?') ? '&' : '?'}token=${encodeURIComponent(token)}` : path
+  const full = appPath(path)
+  return token ? `${full}${full.includes('?') ? '&' : '?'}token=${encodeURIComponent(token)}` : full
 }
 
 const REQUEST_TIMEOUT_MS = 8000

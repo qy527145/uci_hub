@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { api } from '../api'
+import { appPath, rebaseText, rebaseWS } from '../base'
 import { Badge, Button, Card, Segmented } from '../ui'
 import type { Guide } from '../types'
 
@@ -103,7 +104,9 @@ export default function Onboarding() {
     return () => ctrl.abort()
   }, [])
 
-  const wsURL = guide?.ws_url ?? `ws://${location.host}/ucinet`
+  // The gateway only knows the Host header, which carries no reverse-proxy
+  // prefix; rebase onto the address the console was actually opened from.
+  const wsURL = rebaseWS(guide?.ws_url)
   const available = guide?.downloads ?? []
   const offered = binaries[os].filter(
     (b) => available.length === 0 || available.includes(b.file),
@@ -113,6 +116,10 @@ export default function Onboarding() {
     const tok = guide?.auth ? ' --token YOUR_TOKEN' : ''
     return `${exe} --addr ${wsURL}${tok}`
   }, [exe, wsURL, guide?.auth])
+  const initCmd = useMemo(
+    () => rebaseText(guide?.init_cmd ?? `./uci_shell init --addr ${wsURL}`, guide?.ws_url, wsURL),
+    [guide?.init_cmd, guide?.ws_url, wsURL],
+  )
 
   return (
     <div style={{ display: 'grid', gap: 18 }}>
@@ -134,7 +141,7 @@ export default function Onboarding() {
         <Step n={1} title="下载 uci_shell">
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             {(offered.length ? offered : binaries[os]).map((b) => (
-              <a key={b.file} href={`/downloads/${b.file}`} download>
+              <a key={b.file} href={appPath(`/downloads/${b.file}`)} download>
                 <Button variant="ghost">
                   ↓ {b.file} <span style={{ color: 'var(--slate)', marginLeft: 4 }}>{b.label}</span>
                 </Button>
@@ -170,7 +177,7 @@ export default function Onboarding() {
             <code style={{ fontFamily: 'var(--mono)' }}>{os === 'windows' ? 'uci_shell.exe' : 'uci_shell'}</code> 即可，
             启动时会自动读取：
           </p>
-          <Code>{guide?.init_cmd ?? `./uci_shell init --addr ${wsURL}`}</Code>
+          <Code>{initCmd}</Code>
         </Step>
       </Card>
 

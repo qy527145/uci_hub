@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { rebaseWS } from '../base'
 import { Badge, Button, Card, CapacityGrid, EmptyRow, Stat, Table, Td } from '../ui'
 import type { Status } from '../types'
 
@@ -26,7 +27,9 @@ export default function Overview({ status }: { status: Status | null }) {
   const initCmd = s?.init_cmd
   const attached = s?.sessions.filter((x) => x.attached).length ?? 0
   const available = s?.backends.filter((b) => b.available).length ?? 0
-  const wsURL = typeof location !== 'undefined' ? `ws://${location.host}/ucinet` : 'ws://HOST/ucinet'
+  // Derived from the browser address so a reverse-proxy prefix and https
+  // termination are both respected.
+  const wsURL = rebaseWS()
 
   return (
     <div style={{ display: 'grid', gap: 18 }}>

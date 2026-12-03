@@ -259,25 +259,27 @@ func isLoopbackHost(host string) bool {
 
 // buildWSURL ensures addr is a ws:// / wss:// URL with a path.
 // WithPath returns addr with the given uci_net path, replacing any bare host
-// or explicitly dialed endpoint with ClientWSPath.
+// or explicitly dialed endpoint with ClientWSPath. A directory part in front
+// of the endpoint is kept, because the gateway may sit behind a reverse proxy
+// that mounts it under a prefix such as /uci_gateway.
 func WithPath(addr, path string) string {
 	if !strings.Contains(addr, "://") {
 		addr = "ws://" + addr
 	}
-	base := strings.TrimSuffix(addr, "/")
-	if i := strings.Index(base, "://"); i >= 0 {
-		if rest := base[i+3:]; !strings.Contains(rest, "/") {
-			return base + path
-		}
+	scheme, rest, _ := strings.Cut(addr, "://")
+	// Query and fragment belong to the old endpoint, not to the dialed one.
+	if i := strings.IndexAny(rest, "?#"); i >= 0 {
+		rest = rest[:i]
 	}
+	host, p, _ := strings.Cut(rest, "/")
 	// An explicit path (e.g. the printed /ucinet) is rewritten to the client
-	// endpoint so the shell never shares a URL that others may fetch.
-	scheme, rest, _ := strings.Cut(base, "://")
-	hostAndPath := rest
-	if j := strings.Index(hostAndPath, "/"); j >= 0 {
-		hostAndPath = hostAndPath[:j]
+	// endpoint so the shell never shares a URL that others may fetch; only the
+	// mount prefix ahead of it survives.
+	dir := ""
+	if i := strings.LastIndex(p, "/"); i >= 0 {
+		dir = p[:i+1]
 	}
-	return scheme + "://" + hostAndPath + path
+	return scheme + "://" + host + "/" + dir + strings.TrimPrefix(path, "/")
 }
 
 func buildWSURL(addr, defaultPath string) string {

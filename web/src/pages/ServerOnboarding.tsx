@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { api } from '../api'
+import { rebaseText, rebaseWS } from '../base'
 import { Badge, Card } from '../ui'
 import type { ServerGuide } from '../types'
 
@@ -85,11 +86,22 @@ export default function ServerOnboarding() {
     return () => ctrl.abort()
   }, [])
 
-  const wsURL = guide?.ws_url ?? 'ws://HOST:11717'
-  const initCmd = guide?.init_cmd ?? './uci_gateway init --upstream ' + wsURL + ' --engine-path ENGINE_PATH --engine-type pikafish'
+  // The gateway reports its own Host header, which knows nothing about the
+  // reverse-proxy prefix this console is served under; the compute machine
+  // has to dial the address that is reachable from the browser.
+  const wsURL = guide?.ws_url ? rebaseWS(guide.ws_url) : 'ws://HOST:11717'
+  const initCmd = rebaseText(
+    guide?.init_cmd ?? './uci_gateway init --upstream ' + wsURL + ' --engine-path ENGINE_PATH --engine-type pikafish',
+    guide?.ws_url,
+    wsURL,
+  )
   const runCmd = guide?.run_cmd ?? './uci_gateway'
-  const toml = guide?.config_toml ?? '[engine]\npath = "ENGINE_PATH"\n\n[upstream]\nurl = "' + wsURL + '"\n'
-  const install = guide?.install_cmd ?? 'sh scripts/install-gateway.sh'
+  const toml = rebaseText(
+    guide?.config_toml ?? '[engine]\npath = "ENGINE_PATH"\n\n[upstream]\nurl = "' + wsURL + '"\n',
+    guide?.ws_url,
+    wsURL,
+  )
+  const install = rebaseText(guide?.install_cmd ?? 'sh scripts/install-gateway.sh', guide?.ws_url, wsURL)
 
   return (
     <div style={{ display: 'grid', gap: 18 }}>
