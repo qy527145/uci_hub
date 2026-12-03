@@ -336,3 +336,72 @@ func TestShellFlushesBenchSummaryOnQuit(t *testing.T) {
 		t.Fatal("shell did not exit after bench")
 	}
 }
+
+// TestShellDropsExpiredSessionsLateBestmove reproduces a GUI (`bench` is not a
+// search, so the engine stays searching) whose session expires just as it
+// misses the resume: the expired backend's bestmove may arrive first, and the
+// user must not be handed an instant answer for a search that just restarted.
+// TestShellDropsExpiredSessionsLateBestmove covers a GUI whose session
+// expired while a search was running (`bench` is not a search, so the fake
+// engine reports busy): the expired backend's bestmove may race in after the
+// replay, and the user must not get an instant answer for a restarted search.
+// The stale line is dropped; the restarted search still answers.
+// TestShellDropsExpiredSessionsLateBestmove covers a GUI that ran `bench` (not
+// a search, so the engine stays busy) and whose session expired before the
+// resume: the expired engine's summary can arrive after the replay. The user
+// must get the fresh engine's answer, not a stale summary from the dead one.
+func TestShellDropsExpiredSessionsLateBestmove(t *testing.T) {
+	listen := testutil.FreeAddr(t)
+	gwAddr, stopGW := startGatewayAt(t, listen)
+	p := runShell(t, gwAddr)
+
+	write(t, p, "uci")
+	if _, ok := testutil.WaitLine(p.out, 5*time.Second, uci.IsUCIOK); !ok {
+		t.Fatal("no uciok")
+	}
+	write(t, p, "position startpos moves e2e4")
+	write(t, p, "bench")
+	if _, ok := testutil.WaitLine(p.out, 5*time.Second, uci.IsBestMove); !ok {
+		t.Fatal("bench did not finish")
+	}
+
+	// Stall past the Gateway's 3s resume window without reconnecting: the
+	// shell is still waiting on bench, and the answer belongs to a dead session.
+	stopGW()
+	time.Sleep(4 * time.Second)
+	listen2, stop2 := startGatewayAt(t, listen)
+	if listen2 != listen {
+		t.Fatalf("replacement gateway bound %s, want %s", listen2, listen)
+	}
+	defer stop2()
+	if _, ok := testutil.WaitLine(p.out, 15*time.Second, func(s string) bool {
+		return strings.Contains(s, "session expired, replaying state")
+	}); !ok {
+		t.Fatal("shell never reported the expired session")
+	}
+
+	// The stale bench summary must be gone and the new engine must answer. A
+	// dropped stale answer is only recognised once a later line proves the link
+	// moved on, so keep the fresh engine talking while we listen.
+	deadline := time.After(10 * time.Second)
+	probe := time.NewTicker(500 * time.Millisecond)
+	defer probe.Stop()
+	for {
+		select {
+		case s := <-p.out:
+			if strings.Contains(s, "Total time") || strings.Contains(s, "Nodes searched") {
+				t.Fatalf("stale bench summary leaked to the GUI: %q", s)
+			}
+		case <-probe.C:
+			write(t, p, "isready")
+		case <-deadline:
+			write(t, p, "quit")
+			select {
+			case <-p.done:
+			case <-time.After(5 * time.Second):
+				t.Fatal("shell did not exit")
+			}
+			return
+		}
+	}
+}

@@ -100,6 +100,19 @@ type runner struct {
 	// suppressReady marks the readyok answering the shell's own isready probe,
 	// so a scripted exit does not add a line the caller never asked for.
 	suppressReady bool
+	// silence tells the user once when the link is quiet because every seat is
+	// taken; it is cleared as soon as the backend speaks.
+	silence *time.Timer
+	// awaiting marks the window in which the new engine's opening lines may be
+	// interleaved with the tail of the answer that was hidden as stale.
+	awaiting bool
+	awaitSeq uint64
+	// owedSeq marks a search whose answer still belongs to an expired session.
+	// When the resume missed, the old backend's own bestmove may still arrive
+	// after the replay; answers up to this sequence number on the new session
+	// are stale and dropped, so a GUI does not get an instant answer for a
+	// search that has only just restarted.
+	owedSeq uint64
 	// lastOutput is when the backend last spoke; the flush grace measures from
 	// it so a late burst is not cut in half.
 	lastOutput time.Time
@@ -315,6 +328,7 @@ func (r *runner) handleLine(line string) bool {
 		if err := c.Send(line); err == nil {
 			r.tracker.Observe(line)
 			r.markSent(line)
+			r.noteEngineCommand(line)
 			return false
 		}
 		// The connection died between the health check and the write.
@@ -406,6 +420,78 @@ func (r *runner) markSent(line string) {
 	}
 }
 
+// noteExpired records the transcript position at which the old session died.
+// When a search was running, the expired backend's own bestmove may still race
+// in after the replay, so answers up to that position are dropped.
+func (r *runner) noteExpired() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.searching {
+		return
+	}
+	// Anything the expired session already produced is in lastSeq; one past it
+	// is the first answer the fresh session could give.
+	r.owedSeq = r.lastSeq + 1
+	r.searching = false
+}
+
+// takeStaleBestmove reports whether line is the bestmove of a search the
+// expired session already answered, and hides it.
+func (r *runner) takeStaleBestmove(line string) bool {
+	if !uci.IsBestMove(line) {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.owedSeq == 0 {
+		return false
+	}
+	if r.lastSeq <= r.owedSeq {
+		// The expired engine's summary lines can arrive after its bestmove, so
+		// swallow the rest of the old answer until the new engine has clearly
+		// started: its first answer will carry a higher sequence number.
+		r.owedSeq = 0
+		r.awaiting = true
+		r.awaitSeq = r.lastSeq
+		return true
+	}
+	return false
+}
+
+// takeMuted reports whether line still belongs to the answer that was hidden
+// as stale: after the expired engine's bestmove, its running reports and
+// summary are dropped until the new engine speaks.
+func (r *runner) takeMuted(c *remote.Client, line string) bool {
+	seq := c.LastSeq()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.awaiting {
+		return false
+	}
+	// Once a line arrives beyond anything the link had delivered at staleness
+	// time, the new engine has clearly started answering.
+	if seq > r.awaitSeq && seq > 0 {
+		r.awaiting = false
+		return false
+	}
+	if uci.IsReadyOK(line) {
+		return false
+	}
+	return true
+}
+
+// noteEngineCommand marks a custom (non-UCI) engine command as a search. It
+// cannot be replayed after a session expires and, unlike `go`, no `stop` will
+// ever end it, so anything that answers with bestmove is a search.
+func (r *runner) noteEngineCommand(line string) {
+	if uci.Classify(line) != uci.Unknown {
+		return
+	}
+	r.mu.Lock()
+	r.searching = true
+	r.mu.Unlock()
+}
+
 // takeProbeReady reports whether line is the readyok answering the shell's own
 // isready probe, which must be kept out of the transcript.
 func (r *runner) takeProbeReady(line string) bool {
@@ -427,6 +513,10 @@ func (r *runner) markOutput(line string) {
 	r.lastOutput = time.Now()
 	if uci.IsBestMove(line) {
 		r.searching = false
+	}
+	if r.silence != nil {
+		r.silence.Stop()
+		r.silence = nil
 	}
 	r.mu.Unlock()
 	if uci.IsReadyOK(line) {
@@ -520,7 +610,44 @@ func (r *runner) install(c *remote.Client) {
 		}
 		r.tracker.Observe(line)
 		r.markSent(line)
+		r.noteEngineCommand(line)
 	}
+	r.startSilenceWatch(c)
+}
+
+// startSilenceWatch tells a waiting client once why nothing is happening. The
+// upstream Gateway reports in WELCOME how many of its engine seats were
+// already taken when this link arrived; a full engine plus a link that has
+// heard nothing back means we are queued behind other clients (or a queued
+// command), and a GUI would otherwise see a silent engine and not know
+// whether to wait or to give up.
+func (r *runner) startSilenceWatch(c *remote.Client) {
+	r.mu.Lock()
+	if r.silence != nil {
+		r.silence.Stop()
+		r.silence = nil
+	}
+	r.mu.Unlock()
+	slots, full := c.Capacity(), c.Full()
+	if slots <= 0 || full < slots || !c.Waiting() {
+		return
+	}
+	var t *time.Timer
+	t = time.AfterFunc(2*time.Second, func() {
+		r.mu.Lock()
+		quiet := r.client == c && r.silence == t
+		if quiet {
+			r.silence = nil
+		}
+		r.mu.Unlock()
+		if !quiet {
+			return
+		}
+		r.out.line(fmt.Sprintf("info string uci_hub: engine busy — %d/%d seats in use upstream, queued until one frees up", full, slots))
+	})
+	r.mu.Lock()
+	r.silence = t
+	r.mu.Unlock()
 }
 
 func (r *runner) connectLoop(ctx context.Context) {
@@ -609,6 +736,11 @@ func (r *runner) connectOnce(ctx context.Context) (*remote.Client, error) {
 	}
 
 	r.out.line("info string uci_hub: session expired, replaying state")
+	// A search in flight when the session died restarts on the fresh backend,
+	// but it is not `go`: bench runs, ponder and analysis have no single line
+	// to repeat. Marking the search unfinished also lets the next `go` to the
+	// new engine be recognised, since the old one will never report idle.
+	r.noteExpired()
 	state := r.tracker.Snapshot()
 	if !state.Empty() {
 		if err := client.Replay(state); err != nil {
@@ -624,19 +756,29 @@ func (r *runner) connectOnce(ctx context.Context) (*remote.Client, error) {
 
 func (r *runner) pump(c *remote.Client) {
 	for line := range c.Lines() {
+		r.recordSeq(c.LastSeq())
+		if r.takeStaleBestmove(line) || r.takeMuted(c, line) {
+			r.markOutput(line)
+			continue
+		}
 		r.markOutput(line)
 		if r.takeProbeReady(line) {
 			continue
 		}
 		r.out.line(line)
-		if seq := c.LastSeq(); seq > 0 {
-			r.mu.Lock()
-			if seq > r.lastSeq {
-				r.lastSeq = seq
-			}
-			r.mu.Unlock()
-		}
 	}
+}
+
+// recordSeq notes the highest sequence number received on a link.
+func (r *runner) recordSeq(seq uint64) {
+	if seq == 0 {
+		return
+	}
+	r.mu.Lock()
+	if seq > r.lastSeq {
+		r.lastSeq = seq
+	}
+	r.mu.Unlock()
 }
 
 func (r *runner) signalFirstAttempt() {

@@ -258,7 +258,7 @@ func (g *Server) serveProviderSlot(ctx context.Context, conn transport.Conn) {
 				continue
 			}
 			if bs == nil {
-				opened, err := g.openBackend(context.Background(), g.LocalEngine().Type, 0)
+				opened, err := g.openBackend(context.Background(), g.LocalEngine().Type, 0, nil)
 				if err != nil {
 					_ = sendError(conn, "compute unavailable: "+err.Error())
 					return

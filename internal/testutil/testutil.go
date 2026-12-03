@@ -40,7 +40,9 @@ while IFS= read -r line; do
       printf 'info depth 1 score cp 12 nodes 100\n'
       printf 'info depth 2 score cp 24 nodes 400\n'
       printf 'info string state %s\n' "$pos"
-      printf 'bestmove e2e4 ponder e7e5\n'
+      # "bench" when the command asks for it, so a test can tell answers apart.
+      case "$line" in *bench*) tag=1 ;; *) tag= ;; esac
+      printf 'bestmove e2e4%s ponder e7e5\n' "$tag"
       ;;
     stop) printf 'bestmove e2e4\n' ;;
     bench)

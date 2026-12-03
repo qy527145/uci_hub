@@ -146,6 +146,10 @@ type Welcome struct {
 	EngineType   string `json:"engine_type,omitempty"`
 	SessionID    string `json:"session_id"`
 	AuthRequired bool   `json:"auth_required,omitempty"`
+	// Full is how many of Capacity are occupied (bound or still queueing). A
+	// Gateway reports its own engine here, so a waiting consumer can say why it
+	// is waiting instead of looking like an engine that answers nothing.
+	Full int `json:"full,omitempty"`
 	// Capacity is the server's advertised concurrent-session capacity for
 	// this engine type (0 = unlimited/unknown).
 	Capacity int `json:"capacity,omitempty"`

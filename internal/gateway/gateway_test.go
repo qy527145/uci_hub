@@ -48,6 +48,46 @@ func startEngineGateway(t *testing.T, enginePath string, extraEnv ...string) (st
 	return testutil.StartGateway(t, cfg)
 }
 
+// fullOf dials a consumer and returns the full count WELCOME reported.
+func fullOf(t *testing.T, addr string) int {
+	t.Helper()
+	c := dial(t, addr)
+	n := c.Full()
+	c.Close()
+	return n
+}
+
+func TestWelcomeReportsWaitingConsumers(t *testing.T) {
+	cfg := gateway.DefaultConfig()
+	cfg.Listen = "127.0.0.1:0"
+	cfg.Engine = gateway.EngineConfig{Path: testutil.FakeEngine(t), Type: "fakefish", MaxSessions: 2, ReadyTimeout: 5 * time.Second}
+	// Queue instead of failing, so the extra consumers sit waiting.
+	cfg.Policy.Allocation = "queue"
+	cfg.Policy.QueueTimeout = 5
+	addr, stop := testutil.StartGateway(t, cfg)
+	defer stop()
+
+	// Take the engine's two seats and keep them: a session holds its backend
+	// until it closes.
+	busy := []*remote.Client{dial(t, addr), dial(t, addr)}
+	for _, c := range busy {
+		c.Send("go depth 1")
+		if _, ok := testutil.WaitLine(c.Lines(), 3*time.Second, uci.IsBestMove); !ok {
+			t.Fatal("first search did not finish")
+		}
+	}
+	if n := fullOf(t, addr); n != 2 {
+		t.Fatalf("full = %d with both seats held, want 2", n)
+	}
+	for _, c := range busy {
+		c.Close()
+	}
+	time.Sleep(200 * time.Millisecond)
+	if n := fullOf(t, addr); n != 0 {
+		t.Fatalf("full = %d after the seats were released, want 0", n)
+	}
+}
+
 func gatewayCfg(backends ...gateway.BackendConfig) gateway.Config {
 	cfg := gateway.DefaultConfig()
 	cfg.Backends = backends

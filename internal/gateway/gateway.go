@@ -190,6 +190,25 @@ func NewWithState(cfg Config, log *slog.Logger, statePath string) (*Server, erro
 	return g, nil
 }
 
+// localFullCount is how many consumer sessions this Gateway is holding back:
+// accepted but still waiting for a backend (queued or about to queue). A
+// client uses it to tell "your engine is busy" from "your engine is broken".
+func (g *Server) localFullCount() int {
+	g.mu.Lock()
+	sessions := make([]*Session, 0, len(g.session))
+	for _, s := range g.session {
+		sessions = append(sessions, s)
+	}
+	g.mu.Unlock()
+	n := 0
+	for _, s := range sessions {
+		if s.waitingOnBackend() {
+			n++
+		}
+	}
+	return n
+}
+
 // rebuildLocal installs (or removes) the synthetic local-engine backend from
 // the current EngineConfig. It must be called with no lock held.
 func (g *Server) rebuildLocal() {
@@ -369,6 +388,7 @@ func (g *Server) handleConn(ctx context.Context, conn transport.Conn) (transferr
 		SessionID:    sessionID,
 		AuthRequired: g.cfg.Token != "",
 		Capacity:     engineCfg.MaxSessions,
+		Full:         g.localFullCount(),
 		Role:         role,
 		Slots:        hello.Capacity,
 	})
@@ -400,15 +420,19 @@ func (g *Server) handleConn(ctx context.Context, conn transport.Conn) (transferr
 	}
 
 	cur := newSession(g, sessionID, conn, hello.EngineType, hello.Hops, hello.Client == "probe")
+	// Until a backend binds, this session is waiting for compute; that is what
+	// WELCOME's full count reports to a client arriving behind it.
+	cur.queued.Store(true)
 	// Start the backend now instead of on the first command. Spawning a local
 	// engine means loading NNUE, allocating Hash and sizing the thread pool —
 	// seconds with realistic options — and doing that lazily puts the whole
 	// cost on the client's first `go`/`bench`, long after it connected. Health
 	// probes are skipped: they are short-lived and must not spawn engines.
 	if !cur.probe {
+		c := cur
 		go func() {
-			if err := cur.ensureBackend(ctx); err != nil {
-				g.log.Debug("gateway: eager backend failed", "session", cur.id, "err", err)
+			if err := c.ensureBackend(ctx); err != nil {
+				g.log.Debug("gateway: eager backend failed", "session", c.id, "err", err)
 			}
 		}()
 	}
@@ -606,7 +630,8 @@ func (w gatewayLogWriter) Write(p []byte) (int, error) {
 
 // openBackend honors the allocation policy: exclusive fails immediately when
 // all backends are full; queue/quota wait up to queue_timeout.
-func (g *Server) openBackend(ctx context.Context, engineType string, hops int) (*backendSession, error) {
+// setWaiting, when non-nil, is told whether this call is sitting in the queue.
+func (g *Server) openBackend(ctx context.Context, engineType string, hops int, setWaiting func(bool)) (*backendSession, error) {
 	policy := g.CurrentPolicy()
 	bs, err := g.dialBackend(ctx, engineType, hops)
 	if err == nil {
@@ -615,6 +640,12 @@ func (g *Server) openBackend(ctx context.Context, engineType string, hops int) (
 	if !errors.Is(err, errCapacity) || policy.Allocation == "exclusive" {
 		return nil, err
 	}
+	mark := setWaiting
+	if mark == nil {
+		mark = func(bool) {}
+	}
+	mark(true)
+	defer mark(false)
 	deadline := time.Now().Add(time.Duration(policy.QueueTimeout) * time.Second)
 	for {
 		select {

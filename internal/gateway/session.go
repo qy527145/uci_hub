@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"uci_hub/internal/protocol"
@@ -25,6 +26,10 @@ type Session struct {
 	gateway  *Server
 	engineTy string
 	hops     int
+	// queued is set while this session waits for a backend, including the time
+	// spent in openBackend's queue, so WELCOME can say "busy" to newcomers. It
+	// is atomic because the handshake reads it without taking mu.
+	queued atomic.Bool
 	// probe marks a health-check handshake. Probe sessions never bind a
 	// backend and never write a billing record.
 	probe bool
@@ -118,7 +123,7 @@ func (s *Session) ensureBackend(ctx context.Context) error {
 	}
 	s.mu.Unlock()
 
-	bs, err := s.gateway.openBackend(ctx, s.engineTy, s.hops)
+	bs, err := s.gateway.openBackend(ctx, s.engineTy, s.hops, s.queued.Store)
 	if err != nil {
 		return err
 	}
@@ -144,6 +149,14 @@ func (s *Session) ensureBackend(ctx context.Context) error {
 	s.gateway.register(s)
 	go s.pump(bs)
 	return nil
+}
+
+// waitingOnBackend reports whether this session is still looking for compute:
+// accepted but not yet bound, or lost its backend and is restoring.
+func (s *Session) waitingOnBackend() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return !s.probe && !s.closed && (s.backend == nil || s.queued.Load())
 }
 
 func (s *Session) currentBackend() *backendSession {

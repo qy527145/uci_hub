@@ -43,6 +43,7 @@ type Client struct {
 	// Advertised by WELCOME; used by Gateway health probes.
 	engineType string
 	capacity   int
+	full       int
 
 	sessionMu sync.Mutex
 	sessionID string
@@ -57,6 +58,9 @@ type Client struct {
 
 	lastSeq  atomic.Uint64
 	lastRecv atomic.Int64 // unix nanos
+	// awaitingFirst is true until the backend sends its first line on this
+	// link; handlers clear it.
+	awaitingFirst atomic.Bool
 }
 
 // Dial connects to addr and completes the handshake.
@@ -155,12 +159,14 @@ func Dial(ctx context.Context, t transport.Transport, addr string, cfg Config) (
 		cfg:        cfg,
 		engineType: welcome.EngineType,
 		capacity:   welcome.Capacity,
+		full:       welcome.Full,
 		sessionID:  sid,
 		lines:      make(chan string, 1024),
 		acks:       make(chan *protocol.Message, 4),
 		done:       make(chan struct{}),
 	}
 	c.lastRecv.Store(time.Now().UnixNano())
+	c.awaitingFirst.Store(true)
 	go c.readLoop()
 	go c.keepalive()
 	return c, nil
@@ -196,6 +202,7 @@ func (c *Client) readLoop() {
 		c.lastRecv.Store(time.Now().UnixNano())
 		switch m.Type {
 		case protocol.TypeUCIOut:
+			c.awaitingFirst.Store(false)
 			line, err := m.Line()
 			if err != nil {
 				c.setErr(err)
@@ -220,6 +227,7 @@ func (c *Client) readLoop() {
 			c.setErr(fmt.Errorf("%w: %s", ErrAuth, m.Error))
 			return
 		case protocol.TypeError:
+			c.awaitingFirst.Store(false)
 			c.setErr(fmt.Errorf("remote: server error: %s", m.Error))
 			return
 		case protocol.TypeClose:
@@ -324,6 +332,14 @@ func (c *Client) EngineType() string { return c.engineType }
 // Capacity returns the concurrent-session capacity advertised in WELCOME
 // (0 = unlimited or unknown).
 func (c *Client) Capacity() int { return c.capacity }
+
+// Full reports how many of the advertised seats were waiting when this link
+// was accepted.
+func (c *Client) Full() int { return c.full }
+
+// Waiting reports whether this link has not heard from the backend yet: its
+// first reply is still owed.
+func (c *Client) Waiting() bool { return c.awaitingFirst.Load() }
 
 func (c *Client) setSessionID(id string) {
 	if id == "" {
