@@ -124,14 +124,14 @@ export default function Overview({ status }: { status: Status | null }) {
       </Card>
 
       <Card title="算力后端健康" subtitle="方块数量表示会话容量，亮色为已占用">
-        <Table headers={['地址', '引擎类型', '容量', '会话', '状态']}>
+        <Table headers={['名称', '地址', '容量', '会话', '状态']}>
           {!s || s.backends.length === 0 ? (
             <EmptyRow colSpan={5} text="尚未配置后端 — 在「算力后端」中添加" />
           ) : (
             s.backends.map((b) => (
               <tr key={b.addr}>
+                <Td>{b.name || '—'}</Td>
                 <Td mono>{b.addr}</Td>
-                <Td>{b.engine_type || '—'}</Td>
                 <Td>
                   <CapacityGrid used={b.sessions} />
                 </Td>

@@ -212,6 +212,7 @@ func (g *Server) rebuildLocalLocked(cfg EngineConfig) {
 		return
 	}
 	b := newBackend(BackendConfig{
+		Name:        cfg.Name,
 		Addr:        "local",
 		EngineType:  cfg.Type,
 		MaxSessions: cfg.MaxSessions,

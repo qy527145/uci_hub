@@ -21,6 +21,8 @@ import (
 // This replaces the former node profile: a Gateway with Engine.Path set is a
 // compute server, a Gateway without it is a pure scheduler.
 type EngineConfig struct {
+	// Name is the display label for the console; it has no protocol meaning.
+	Name         string            `json:"name,omitempty" toml:"name"`
 	Path         string            `json:"path" toml:"path"`
 	Args         []string          `json:"args,omitempty" toml:"args"`
 	Env          []string          `json:"env,omitempty" toml:"env"`

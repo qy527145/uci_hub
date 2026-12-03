@@ -113,6 +113,7 @@ type gatewayFile struct {
 // engineFile is the former node.toml, now a section of gateway.toml. An empty
 // path means "this Gateway has no local compute".
 type engineFile struct {
+	Name         string            `toml:"name"`
 	Path         string            `toml:"path"`
 	Args         []string          `toml:"args"`
 	Env          stringList        `toml:"env"`
@@ -205,6 +206,7 @@ func LoadGateway(path string) (gateway.Config, error) {
 	cfg.Token = f.Token
 	cfg.Backends = f.Backends
 	cfg.Engine = gateway.EngineConfig{
+		Name:        f.Engine.Name,
 		Path:        f.Engine.Path,
 		Args:        f.Engine.Args,
 		Env:         f.Engine.Env,
@@ -453,6 +455,7 @@ func WriteGatewayConfig(path string, cfg gateway.Config) error {
 		Token:    cfg.Token,
 		Backends: cfg.Backends,
 		Engine: engineFile{
+			Name:        cfg.Engine.Name,
 			Path:        cfg.Engine.Path,
 			Args:        cfg.Engine.Args,
 			Env:         cfg.Engine.Env,

@@ -13,6 +13,9 @@ import (
 // BackendConfig is one downstream compute server (or downstream Gateway, for
 // cascading).
 type BackendConfig struct {
+	// Name is the operator-visible label shown in the console. It carries no
+	// scheduling meaning; Addr remains the identity.
+	Name        string `toml:"name" json:"name,omitempty"`
 	Addr        string `toml:"addr" json:"addr"`
 	EngineType  string `toml:"engine_type" json:"engine_type,omitempty"`
 	Token       string `toml:"token" json:"token,omitempty"`
@@ -125,6 +128,9 @@ func (b *Backend) SlotCount() int { return len(b.slots) }
 
 // Addr returns the peer address.
 func (b *Backend) Addr() string { return b.cfg.Addr }
+
+// Name returns the operator-visible label, empty when none was set.
+func (b *Backend) Name() string { return b.cfg.Name }
 
 // EngineType returns the peer's advertised engine type.
 func (b *Backend) EngineType() string { return b.cfg.EngineType }

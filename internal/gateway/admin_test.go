@@ -46,6 +46,7 @@ func TestAdminBackendCRUDAndPersistence(t *testing.T) {
 
 	// Add a backend.
 	body, _ := json.Marshal(gateway.BackendConfig{
+		Name:        "alice-rig",
 		Addr:        "10.0.0.5:11717",
 		EngineType:  "pikafish",
 		MaxSessions: 4,
@@ -62,7 +63,7 @@ func TestAdminBackendCRUDAndPersistence(t *testing.T) {
 	// It must appear in the list with its engine type preserved (json tags).
 	var list []gateway.BackendStatus
 	getJSON(t, base+"/api/backends", &list)
-	if len(list) != 1 || list[0].Addr != "10.0.0.5:11717" || list[0].EngineType != "pikafish" {
+	if len(list) != 1 || list[0].Addr != "10.0.0.5:11717" || list[0].EngineType != "pikafish" || list[0].Name != "alice-rig" {
 		t.Fatalf("unexpected backend list: %+v", list)
 	}
 
@@ -97,7 +98,7 @@ func TestAdminBackendCRUDAndPersistence(t *testing.T) {
 	defer stop2()
 	var list2 []gateway.BackendStatus
 	getJSON(t, base2+"/api/backends", &list2)
-	if len(list2) != 1 || list2[0].EngineType != "pikafish" {
+	if len(list2) != 1 || list2[0].EngineType != "pikafish" || list2[0].Name != "alice-rig" {
 		t.Fatalf("backend not persisted: %+v", list2)
 	}
 	var got2 gateway.PolicyConfig

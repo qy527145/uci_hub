@@ -303,6 +303,7 @@ func (g *Server) apiBackends(rw http.ResponseWriter, r *http.Request) {
 			healthy, lastProbe, lastErr := b.HealthState()
 			entry := BackendStatus{
 				Addr:       b.Addr(),
+				Name:       b.Name(),
 				EngineType: b.EngineType(),
 				Sessions:   b.Load(),
 				Available:  b.Available(),

@@ -8,6 +8,7 @@ export interface SessionStatus {
 
 export interface BackendStatus {
   addr: string
+  name?: string
   engine_type: string
   sessions: number
   available: boolean
@@ -20,6 +21,7 @@ export interface BackendStatus {
 }
 
 export interface EngineConfig {
+  name?: string
   path: string
   type?: string
   args?: string[]
@@ -38,6 +40,7 @@ export interface Status {
 }
 
 export interface BackendConfig {
+  name?: string
   addr: string
   engine_type?: string
   token?: string

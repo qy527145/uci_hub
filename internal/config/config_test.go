@@ -76,10 +76,12 @@ weight = 2
 max_sessions = 4
 
 [[backends]]
+name = "alice-rig"
 addr = "gwB:1717"
 engine_type = "stockfish"
 
 [engine]
+name = "box-1"
 path = %q
 type = "pikafish"
 max_sessions = 6
@@ -117,7 +119,10 @@ file = "/var/log/usage.jsonl"
 	if len(cfg.Backends) != 2 || cfg.Backends[0].Addr != "nodeA:1717" || cfg.Backends[1].Weight != 0 {
 		t.Fatalf("backends = %+v", cfg.Backends)
 	}
-	if cfg.Engine.Path != enginePath || cfg.Engine.Type != "pikafish" || cfg.Engine.MaxSessions != 6 {
+	if cfg.Backends[1].Name != "alice-rig" || cfg.Backends[0].Name != "" {
+		t.Fatalf("backend names = %+v", cfg.Backends)
+	}
+	if cfg.Engine.Name != "box-1" || cfg.Engine.Path != enginePath || cfg.Engine.Type != "pikafish" || cfg.Engine.MaxSessions != 6 {
 		t.Fatalf("engine = %+v", cfg.Engine)
 	}
 	if cfg.Engine.ReadyTimeout != 45*time.Second || cfg.Engine.Options["Threads"] != "12" {
@@ -264,6 +269,7 @@ func TestWriteGatewayConfigRoundTrip(t *testing.T) {
 	in.Listen = "0.0.0.0:9001"
 	in.Token = "tok"
 	in.Engine = gateway.EngineConfig{
+		Name:         "box-1",
 		Path:         enginePath,
 		Type:         "pikafish",
 		MaxSessions:  4,
@@ -273,7 +279,7 @@ func TestWriteGatewayConfigRoundTrip(t *testing.T) {
 	}
 	in.Upstream = gateway.UpstreamConfig{URL: "http://boss:11717", Token: "up", Mode: "provider", NodeID: "compute-1", Interval: 15 * time.Second,
 		Env: []string{"http_proxy=http://127.0.0.1:1080"}}
-	in.Backends = []gateway.BackendConfig{{Addr: "peer:11717", EngineType: "stockfish"}}
+	in.Backends = []gateway.BackendConfig{{Name: "peer-rig", Addr: "peer:11717", EngineType: "stockfish"}}
 	if err := config.WriteGatewayConfig(path, in); err != nil {
 		t.Fatalf("WriteGatewayConfig: %v", err)
 	}
@@ -291,13 +297,13 @@ func TestWriteGatewayConfigRoundTrip(t *testing.T) {
 	if out.Listen != in.Listen || out.Token != in.Token {
 		t.Fatalf("round trip mismatch: %+v", out)
 	}
-	if out.Engine.Path != enginePath || out.Engine.MaxSessions != 4 || out.Engine.Options["Threads"] != "8" {
+	if out.Engine.Path != enginePath || out.Engine.MaxSessions != 4 || out.Engine.Options["Threads"] != "8" || out.Engine.Name != "box-1" {
 		t.Fatalf("engine mismatch: %+v", out.Engine)
 	}
 	if out.Upstream.URL != in.Upstream.URL || out.Upstream.Mode != "provider" || out.Upstream.NodeID != "compute-1" || out.Upstream.Interval != 15*time.Second {
 		t.Fatalf("upstream mismatch: %+v", out.Upstream)
 	}
-	if len(out.Backends) != 1 || out.Backends[0].Addr != "peer:11717" {
+	if len(out.Backends) != 1 || out.Backends[0].Addr != "peer:11717" || out.Backends[0].Name != "peer-rig" {
 		t.Fatalf("backends mismatch: %+v", out.Backends)
 	}
 	if len(out.Engine.Env) != 1 || out.Engine.Env[0] != "LD_LIBRARY_PATH=/opt/lib" {

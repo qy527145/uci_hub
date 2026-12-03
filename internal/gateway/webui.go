@@ -165,6 +165,7 @@ type SessionStatus struct {
 // BackendStatus is one entry in StatusSnapshot.Backends.
 type BackendStatus struct {
 	Addr       string `json:"addr"`
+	Name       string `json:"name,omitempty"`
 	EngineType string `json:"engine_type"`
 	Sessions   int    `json:"sessions"`
 	Available  bool   `json:"available"`
