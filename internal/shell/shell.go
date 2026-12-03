@@ -97,6 +97,9 @@ type runner struct {
 	// ready receives one token per readyok, so a scripted exit can wait for the
 	// engine to finish everything it was sent.
 	ready chan struct{}
+	// suppressReady marks the readyok answering the shell's own isready probe,
+	// so a scripted exit does not add a line the caller never asked for.
+	suppressReady bool
 	// lastOutput is when the backend last spoke; the flush grace measures from
 	// it so a late burst is not cut in half.
 	lastOutput time.Time
@@ -244,6 +247,9 @@ func (r *runner) waitIdle() {
 	case <-r.ready:
 	default:
 	}
+	r.mu.Lock()
+	r.suppressReady = true
+	r.mu.Unlock()
 	if err := c.Send("isready"); err != nil {
 		return
 	}
@@ -398,6 +404,21 @@ func (r *runner) markSent(line string) {
 		r.searching = false
 		r.mu.Unlock()
 	}
+}
+
+// takeProbeReady reports whether line is the readyok answering the shell's own
+// isready probe, which must be kept out of the transcript.
+func (r *runner) takeProbeReady(line string) bool {
+	if !uci.IsReadyOK(line) {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.suppressReady {
+		return false
+	}
+	r.suppressReady = false
+	return true
 }
 
 // markOutput records that the backend spoke.
@@ -603,8 +624,11 @@ func (r *runner) connectOnce(ctx context.Context) (*remote.Client, error) {
 
 func (r *runner) pump(c *remote.Client) {
 	for line := range c.Lines() {
-		r.out.line(line)
 		r.markOutput(line)
+		if r.takeProbeReady(line) {
+			continue
+		}
+		r.out.line(line)
 		if seq := c.LastSeq(); seq > 0 {
 			r.mu.Lock()
 			if seq > r.lastSeq {

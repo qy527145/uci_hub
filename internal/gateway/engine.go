@@ -82,8 +82,10 @@ const stderrBuffer = 256
 // stderrForwarder turns an engine's stderr into session output. Some engines
 // report results there rather than on stdout — Pikafish's `bench` summary is the
 // motivating case — and the Gateway is the only place that can turn stderr into
-// protocol lines. Each line is wrapped as `info string`, the UCI channel for
-// free text, so it survives into GUIs instead of being mistaken for a command.
+// protocol lines. Lines are forwarded verbatim: the client should see exactly
+// what the engine printed, spacing included, so a remote shell matches a local
+// run. Chess GUIs ignore output lines they do not recognise, as they already do
+// when an engine prints extra text to stdout.
 type stderrForwarder struct {
 	log *slog.Logger
 	out chan string
@@ -121,15 +123,13 @@ func (w *stderrForwarder) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// forward queues one line without blocking and without letting a slow client
-// stall the engine.
+// forward queues one line verbatim, without blocking: a slow client must never
+// stall the engine. Blank lines are forwarded too, because engines use them to
+// set the summary apart (Pikafish prints an empty line before its bench totals).
 func (w *stderrForwarder) forward(line string) {
-	if line == "" {
-		return
-	}
 	w.log.Debug("engine stderr", "line", line)
 	select {
-	case w.out <- "info string " + line:
+	case w.out <- line:
 	default:
 	}
 }

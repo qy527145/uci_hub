@@ -316,6 +316,20 @@ func TestShellFlushesBenchSummaryOnQuit(t *testing.T) {
 	if !ok {
 		t.Fatalf("bench summary discarded on quit: %q", got)
 	}
+	if _, ok := testutil.WaitLine(p.out, 5*time.Second, func(s string) bool {
+		return strings.Contains(s, "Nodes/second")
+	}); !ok {
+		t.Fatal("bench summary truncated")
+	}
+	// The shell's own liveness probe must not leak into the transcript: the
+	// summary is the last thing the engine prints.
+	select {
+	case line := <-p.out:
+		if line == "readyok" {
+			t.Fatal("probe readyok leaked into the output")
+		}
+	case <-time.After(300 * time.Millisecond):
+	}
 	select {
 	case <-p.done:
 	case <-time.After(10 * time.Second):

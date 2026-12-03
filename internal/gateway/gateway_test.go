@@ -587,8 +587,10 @@ func TestGatewayForwardsEngineStderr(t *testing.T) {
 	if !ok {
 		t.Fatal("engine stderr never reached the client")
 	}
-	if !strings.HasPrefix(line, "info string ") {
-		t.Fatalf("stderr line is not protocol-safe: %q", line)
+	// The client sees exactly what the engine printed: no info string wrapper
+	// and no reformatting, so a remote shell matches a local run.
+	if line != "Total time (ms) : 10" {
+		t.Fatalf("stderr line was rewritten: %q", line)
 	}
 	if _, ok := testutil.WaitLine(c.Lines(), 5*time.Second, func(s string) bool {
 		return strings.Contains(s, "Nodes searched")
