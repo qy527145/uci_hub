@@ -7,7 +7,8 @@
 //	uci_shell init --addr ws://127.0.0.1:11717 --token SECRET
 //	uci_shell                      # picks up the config automatically
 //
-// Lookup order: --config, $UCI_HUB_CONFIG, <UserConfigDir>/uci_hub/shell.toml.
+// Lookup order: --config, $UCI_HUB_CONFIG, shell.toml beside the binary, then the
+// legacy <UserConfigDir>/uci_hub/shell.toml.
 package main
 
 import (
@@ -53,7 +54,8 @@ usage:
   uci_shell version
 
 Without flags, the shell reads the config written by 'uci_shell init'
-(lookup order: --config, $UCI_HUB_CONFIG, <UserConfigDir>/uci_hub/shell.toml),
+(lookup order: --config, $UCI_HUB_CONFIG, <exe dir>/shell.toml, then the
+legacy <UserConfigDir>/uci_hub/shell.toml),
 so a chess GUI can load the binary with no arguments.
 
   --addr accepts host:port or ws://host:port[/ucinet].

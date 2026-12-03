@@ -104,7 +104,7 @@ metering = "duration"     # duration | count
 file = ""
 ```
 
-配置来源的优先级：命令行参数 > `--config` 指定的文件 > `$UCI_HUB_GATEWAY_CONFIG` > 用户配置目录下的 `gateway.toml` > 默认值。管理后台的改动落在状态文件里，默认按配置文件名派生（`gateway.toml` → `gateway-state.json`），同目录多实例不会冲突。
+配置来源的优先级：命令行参数 > `--config` 指定的文件 > `$UCI_HUB_GATEWAY_CONFIG` > 二进制同级目录的 `gateway.toml` > 旧位置的 `<UserConfigDir>/uci_hub/gateway.toml` > 默认值。`uci_gateway init` 默认写到二进制同级目录。管理后台的改动落在状态文件里，默认按配置文件名派生（`gateway.toml` → `gateway-state.json`），同目录多实例不会冲突。
 
 ---
 

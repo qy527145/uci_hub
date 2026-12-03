@@ -113,8 +113,10 @@ uci_shell init --addr ws://127.0.0.1:11717 --token SECRET
 uci_shell            # 自动读取上面的配置
 ```
 
-配置查找顺序：`--config` → `$UCI_HUB_CONFIG` → `<UserConfigDir>/uci_hub/shell.toml`
-（macOS `~/Library/Application Support`，Linux `~/.config`，Windows `%AppData%`）。
+配置查找顺序：`--config` → `$UCI_HUB_CONFIG` → 二进制同级目录的 `shell.toml`
+→ 旧位置 `<UserConfigDir>/uci_hub/shell.toml`（macOS `~/Library/Application Support`，
+Linux `~/.config`，Windows `%AppData%`）。`init` 默认写到二进制同级目录，
+把 shell 和配置文件放在一起就算完整安装；旧位置的配置仍然会被读取。
 `init` 以 0600 写入，重复执行时只覆盖传入的字段；命令行 `--addr` / `--token` 仍然优先，旧用法完全保留。
 
 ### 拨入式算力与探活

@@ -50,7 +50,7 @@ usage:
 
 Without flags, the gateway reads the config written by 'uci_gateway init'
 (lookup order: --config, $UCI_HUB_GATEWAY_CONFIG,
-<UserConfigDir>/uci_hub/gateway.toml).
+<exe dir>/gateway.toml, then the legacy <UserConfigDir>/uci_hub/gateway.toml).
 
 Setting engine.path makes this process a compute server too. Leave it empty
 to run as a pure router.

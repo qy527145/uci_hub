@@ -287,22 +287,57 @@ func parseDuration(s string) (time.Duration, error) {
 	return d, nil
 }
 
-// DefaultShellConfigPath is where `uci_shell init` writes the config and where
-// a flag-less launch looks for it: <UserConfigDir>/uci_hub/shell.toml
-// (macOS: ~/Library/Application Support, Linux: ~/.config, Windows: %AppData%).
-func DefaultShellConfigPath() (string, error) {
+// executablePath is os.Executable, replaceable in tests so the default config
+// location can be exercised without depending on where the test binary lives.
+var executablePath = os.Executable
+
+// ExecutableDir returns the directory holding the running binary with symlinks
+// resolved, so a shell installed as a symlink still keeps its config beside the
+// real file. It returns "" when the path cannot be determined.
+func ExecutableDir() string {
+	exe, err := executablePath()
+	if err != nil || exe == "" {
+		return ""
+	}
+	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = resolved
+	}
+	return filepath.Dir(exe)
+}
+
+// legacyConfigPath is the pre-0.3 location under the user config dir. It is
+// still read so a shell configured before the move keeps working, but it is no
+// longer where init writes.
+func legacyConfigPath(name string) (string, error) {
 	dir, err := os.UserConfigDir()
 	if err != nil {
 		return "", fmt.Errorf("config: locate user config dir: %w", err)
 	}
-	return filepath.Join(dir, "uci_hub", "shell.toml"), nil
+	return filepath.Join(dir, "uci_hub", name), nil
+}
+
+// defaultConfigPath is where init writes and a flag-less launch starts looking:
+// next to the binary, so a self-contained install directory is enough. When the
+// binary directory is unknown it falls back to the user config dir.
+func defaultConfigPath(name string) (string, error) {
+	if dir := ExecutableDir(); dir != "" {
+		return filepath.Join(dir, name), nil
+	}
+	return legacyConfigPath(name)
+}
+
+// DefaultShellConfigPath is where `uci_shell init` writes shell.toml: beside
+// the binary (<exe dir>/shell.toml).
+func DefaultShellConfigPath() (string, error) {
+	return defaultConfigPath("shell.toml")
 }
 
 // ResolveShellConfig picks which config file LoadShell should read:
 //  1. an explicit --config path,
 //  2. $UCI_HUB_CONFIG if set,
-//  3. the default per-user path, if it exists,
-//  4. "" (defaults only).
+//  3. shell.toml beside the binary, if it exists,
+//  4. the legacy <UserConfigDir>/uci_hub/shell.toml, if it exists,
+//  5. "" (defaults only).
 func ResolveShellConfig(explicit string) string {
 	if explicit != "" {
 		return explicit
@@ -310,14 +345,19 @@ func ResolveShellConfig(explicit string) string {
 	if env := os.Getenv("UCI_HUB_CONFIG"); env != "" {
 		return env
 	}
-	def, err := DefaultShellConfigPath()
-	if err != nil {
-		return ""
-	}
-	if _, err := os.Stat(def); err == nil {
+	if def, err := DefaultShellConfigPath(); err == nil && fileExists(def) {
 		return def
 	}
+	if old, err := legacyConfigPath("shell.toml"); err == nil && fileExists(old) {
+		return old
+	}
 	return ""
+}
+
+// fileExists reports whether path names an existing file.
+func fileExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
 }
 
 // WriteShellConfig writes cfg to path as TOML (0600 — it may hold a token),
@@ -349,22 +389,18 @@ func WriteShellConfig(path string, cfg shell.Config) error {
 	return nil
 }
 
-// DefaultGatewayConfigPath is where `uci_gateway init` writes the config and
-// where a flag-less launch looks for it:
-// <UserConfigDir>/uci_hub/gateway.toml
+// DefaultGatewayConfigPath is where `uci_gateway init` writes gateway.toml:
+// beside the binary (<exe dir>/gateway.toml).
 func DefaultGatewayConfigPath() (string, error) {
-	dir, err := os.UserConfigDir()
-	if err != nil {
-		return "", fmt.Errorf("config: locate user config dir: %w", err)
-	}
-	return filepath.Join(dir, "uci_hub", "gateway.toml"), nil
+	return defaultConfigPath("gateway.toml")
 }
 
 // ResolveGatewayConfig picks which config file LoadGateway should read:
 //  1. an explicit --config path,
 //  2. $UCI_HUB_GATEWAY_CONFIG if set,
-//  3. the default per-user path, if it exists,
-//  4. "" (defaults only).
+//  3. gateway.toml beside the binary, if it exists,
+//  4. the legacy <UserConfigDir>/uci_hub/gateway.toml, if it exists,
+//  5. "" (defaults only).
 func ResolveGatewayConfig(explicit string) string {
 	if explicit != "" {
 		return explicit
@@ -372,12 +408,11 @@ func ResolveGatewayConfig(explicit string) string {
 	if env := os.Getenv("UCI_HUB_GATEWAY_CONFIG"); env != "" {
 		return env
 	}
-	def, err := DefaultGatewayConfigPath()
-	if err != nil {
-		return ""
-	}
-	if _, err := os.Stat(def); err == nil {
+	if def, err := DefaultGatewayConfigPath(); err == nil && fileExists(def) {
 		return def
+	}
+	if old, err := legacyConfigPath("gateway.toml"); err == nil && fileExists(old) {
+		return old
 	}
 	return ""
 }
