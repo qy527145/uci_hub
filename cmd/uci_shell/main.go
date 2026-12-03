@@ -121,7 +121,10 @@ func runInit(args []string) {
 	env := envFlags(fs)
 	_ = fs.Parse(args)
 
-	path := config.ResolveShellConfig(*configPath)
+	// Write beside the binary even when a legacy config exists (or is what the
+	// read path resolves to): reading prefers the new location, so init must
+	// not keep refreshing the old one.
+	path := *configPath
 	if path == "" {
 		p, err := config.DefaultShellConfigPath()
 		if err != nil {
@@ -131,10 +134,12 @@ func runInit(args []string) {
 		path = p
 	}
 
-	// Start from the existing config when there is one.
+	// Start from the config the shell would actually load, so re-running init
+	// to change one field inherits everything else — including from a legacy
+	// config that is about to be superseded by the new file.
 	cfg := shell.DefaultConfig()
-	if _, err := os.Stat(path); err == nil {
-		if existing, err := config.LoadShell(path); err == nil {
+	if existingPath := config.ResolveShellConfig(*configPath); existingPath != "" {
+		if existing, err := config.LoadShell(existingPath); err == nil {
 			cfg = existing
 		}
 	}

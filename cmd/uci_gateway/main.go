@@ -151,10 +151,10 @@ func runInit(args []string) {
 	upstreamEnv := envFlags(fs)
 	_ = fs.Parse(args)
 
+	// Write beside the binary even when a legacy config exists (or is what the
+	// read path resolves to): reading prefers the new location, so init must
+	// not keep refreshing the old one.
 	path := *configPath
-	if path == "" {
-		path = config.ResolveGatewayConfig("")
-	}
 	if path == "" {
 		p, err := config.DefaultGatewayConfigPath()
 		if err != nil {
@@ -164,9 +164,11 @@ func runInit(args []string) {
 		path = p
 	}
 
+	// Start from the config the gateway would actually load, so re-running
+	// init to change one field inherits everything else.
 	cfg := gateway.DefaultConfig()
-	if _, err := os.Stat(path); err == nil {
-		if existing, err := config.LoadGateway(path); err == nil {
+	if existingPath := config.ResolveGatewayConfig(*configPath); existingPath != "" {
+		if existing, err := config.LoadGateway(existingPath); err == nil {
 			cfg = existing
 		}
 	}
