@@ -19,9 +19,12 @@ export default function Overview({ status }: { status: Status | null }) {
   const s = status
   const available = s?.sources.filter((x) => x.available).length ?? 0
   const sources = s?.sources.length ?? 0
-  const seats = s?.sources.reduce((n, x) => n + (x.max_sessions || 0), 0) ?? 0
-  // Capacity that is actually servable right now (enabled and not full).
-  const onlineSeats = s?.sources.reduce((n, x) => n + (x.available ? x.max_sessions || 0 : 0), 0) ?? 0
+  // Only enabled sources take jobs, so the capacity roll-up ignores disabled
+  // ones: counting a stopped 8-seat engine made idle capacity read 2/10.
+  const enabled = s?.sources.filter((x) => x.enabled) ?? []
+  const unlimited = enabled.some((x) => !x.max_sessions)
+  const totalSeats = enabled.reduce((n, x) => n + (x.max_sessions || 0), 0)
+  const freeSeats = enabled.reduce((n, x) => n + Math.max(0, (x.max_sessions || 0) - x.load), 0)
   const used = s?.sources.reduce((n, x) => n + x.load, 0) ?? 0
 
   return (
@@ -38,8 +41,8 @@ export default function Overview({ status }: { status: Status | null }) {
           />
           <Stat
             label="会话上限合计"
-            value={s ? (seats ? `${onlineSeats}/${seats}` : '∞') : '—'}
-            hint={seats ? '在线 / 合计，0 表示不限额' : '不限额'}
+            value={!s || !enabled.length ? '0' : unlimited ? '∞' : `${freeSeats}/${totalSeats}`}
+            hint={!s || !enabled.length ? '没有启用的算力' : unlimited ? '含不限额的算力' : '可用 / 总计'}
           />
           <Stat label="协议" value="ws-ucinet/1" hint="WebSocket · JSON 信封" />
         </div>
