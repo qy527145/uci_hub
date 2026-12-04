@@ -158,7 +158,7 @@ export default function Admin() {
   }
 
   return (
-    <div style={{ display: 'grid', gap: 18 }}>
+    <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 18 }}>
       {needsToken && (
         <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
           <Button onClick={signOut}>退出管理后台</Button>

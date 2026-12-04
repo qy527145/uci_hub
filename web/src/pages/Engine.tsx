@@ -132,7 +132,7 @@ export default function Engine() {
   const rows = list ?? []
 
   return (
-    <div style={{ display: 'grid', gap: 18 }}>
+    <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 18 }}>
       <Card
         title="本地引擎"
         subtitle="每个引擎按 stdio-uci 公口拉起进程，每会话一个实例；只有启用的参与调度"

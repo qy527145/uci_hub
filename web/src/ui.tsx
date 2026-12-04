@@ -23,6 +23,7 @@ export function Card({
         border: '1px solid var(--line)',
         borderRadius: 'var(--r-lg)',
         padding: '18px 20px',
+        minWidth: 0,
         animation: 'fadeUp .25s ease both',
         ...style,
       }}

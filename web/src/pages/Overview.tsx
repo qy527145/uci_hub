@@ -25,7 +25,7 @@ export default function Overview({ status }: { status: Status | null }) {
   const used = s?.sources.reduce((n, x) => n + x.load, 0) ?? 0
 
   return (
-    <div style={{ display: 'grid', gap: 18 }}>
+    <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 18 }}>
       <Card title="运行概览" subtitle="实时状态，每 2 秒刷新">
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 24 }}>
           <Stat label="Uptime" value={s ? uptime(s.uptime_sec) : '—'} hint={s?.addr} />

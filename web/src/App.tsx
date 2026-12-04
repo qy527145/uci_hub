@@ -78,7 +78,7 @@ export default function App() {
   const title = titles[page]
 
   return (
-    <div className="app-shell" style={{ display: 'grid', gridTemplateColumns: '232px 1fr', minHeight: '100vh' }}>
+    <div className="app-shell" style={{ display: 'grid', gridTemplateColumns: '232px minmax(0, 1fr)', minHeight: '100vh' }}>
       <aside
         className="app-aside"
         style={{

@@ -140,8 +140,11 @@ function Command({ step, label, text, tone }: { step?: string; label: string; te
           fontSize: '0.78rem',
           lineHeight: 1.65,
           color: tone === 'brass' ? 'var(--brass-hi)' : 'var(--ivory-dim)',
-          overflowX: 'auto',
-          whiteSpace: 'pre',
+          // Long one-line commands (Windows especially) wrap inside the card
+          // instead of stretching the page: break anywhere, no horizontal scroll.
+          whiteSpace: 'pre-wrap',
+          wordBreak: 'break-word',
+          overflowWrap: 'anywhere',
         }}
       >
         <code>{text}</code>
@@ -224,7 +227,7 @@ export default function Guide() {
   const runOnly = platform === 'windows' ? '.\\uci_cli.exe' : './uci_cli'
 
   return (
-    <div style={{ display: 'grid', gap: 18 }}>
+    <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 18 }}>
       <Card
         title="下载 shell"
         subtitle="同一个二进制既是客户端也是算力端"
