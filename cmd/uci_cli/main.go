@@ -1,14 +1,14 @@
-// Command uci_shell is the adapter binary. It has two ports it can serve and
+// Command uci_cli is the adapter binary. It has two ports it can serve and
 // two it can plug into, and --mode picks the pair:
 //
 //	--mode client (default)   stdio-uci 母口 for a GUI   +  ws-ucinet 公口 → gateway
 //	--mode server             stdio-uci 公口 → engine    +  ws-ucinet 母口 → gateway
 //
 // Chess GUIs usually cannot pass command-line arguments, so the shell also
-// reads shell.toml written by `uci_shell init`:
+// reads shell.toml written by `uci_cli init`:
 //
-//	uci_shell init --addr ws://127.0.0.1:11717/uci_net
-//	uci_shell                          # picks up the config automatically
+//	uci_cli init --addr ws://127.0.0.1:11717/uci_net
+//	uci_cli                          # picks up the config automatically
 package main
 
 import (
@@ -51,14 +51,14 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprint(os.Stdout, `uci_shell — adapter between stdio-uci and ws-ucinet
+	fmt.Fprint(os.Stdout, `uci_cli — adapter between stdio-uci and ws-ucinet
 
 USAGE
-  uci_shell [options]            run (client mode unless --mode server)
-  uci_shell init [options]       write shell.toml, then run later with no options
-  uci_shell config [options]     print the effective configuration
-  uci_shell version              print version
-  uci_shell help                 this page
+  uci_cli [options]            run (client mode unless --mode server)
+  uci_cli init [options]       write shell.toml, then run later with no options
+  uci_cli config [options]     print the effective configuration
+  uci_cli version              print version
+  uci_cli help                 this page
 
 MODES
   client (default)
@@ -66,14 +66,14 @@ MODES
       the stdio-uci socket (母口) to the GUI and dials the gateway with the
       ws-ucinet plug (公口).
 
-          GUI  --stdio-uci-->  uci_shell  --ws-ucinet-->  gateway
+          GUI  --stdio-uci-->  uci_cli  --ws-ucinet-->  gateway
 
   server
       This machine offers compute to a gateway. The shell dials out with the
       ws-ucinet socket (母口) and spawns the local engine through the stdio-uci
       plug (公口). One parked link = one concurrent session.
 
-          engine  <--stdio-uci--  uci_shell  --ws-ucinet-->  gateway
+          engine  <--stdio-uci--  uci_cli  --ws-ucinet-->  gateway
 
       The engine is spawned on the first command that session receives, so an
       idle link costs nothing. Server mode requires --engine-path.
@@ -82,7 +82,7 @@ OPTIONS
   --addr URL
       Gateway address. Accepts ws://host:port/path, wss://host:port/path, or a
       bare host:port (ws:// and /uci_net are assumed). A path already present
-      is kept, including a reverse-proxy mount prefix such as /uci_gateway.
+      is kept, including a reverse-proxy mount prefix such as /uci_hub.
       Fallback: $UCI_HUB_ADDR, then shell.toml. Required in both modes.
       Default: none
 
@@ -155,40 +155,40 @@ ENVIRONMENT
   UCI_HUB_CONFIG     fallback for --config when it is not passed
 
 FILES
-  shell.toml         Written by "uci_shell init" (mode 0600) next to the
+  shell.toml         Written by "uci_cli init" (mode 0600) next to the
                      binary unless --config points elsewhere. Read
                      automatically when no flags are given, which is how a GUI
                      that cannot pass arguments is configured.
 
 EXAMPLES
   # Client: let a GUI use the shell as an engine, talking to a local gateway
-  uci_shell --addr ws://127.0.0.1:11717/uci_net
+  uci_cli --addr ws://127.0.0.1:11717/uci_net
 
   # Client, one-time setup for a GUI that cannot pass flags
-  uci_shell init --addr ws://127.0.0.1:11717/uci_net
-  uci_shell                       # later: no arguments, reads shell.toml
+  uci_cli init --addr ws://127.0.0.1:11717/uci_net
+  uci_cli                       # later: no arguments, reads shell.toml
 
   # Compute: offer 4 concurrent sessions backed by Pikafish
-  uci_shell --addr ws://192.168.145.125:11717/uci_net \
-            --mode server \
-            --engine-path /usr/local/bin/pikafish \
-            --max-sessions 4
+  uci_cli --addr ws://192.168.145.125:11717/uci_net \
+          --mode server \
+          --engine-path /usr/local/bin/pikafish \
+          --max-sessions 4
 
   # Compute behind a gateway that uses a self-signed TLS certificate
-  uci_shell --addr wss://hub.example.com/uci_gateway/uci_net \
-            --mode server --engine-path /usr/local/bin/pikafish \
-            --insecure
+  uci_cli --addr wss://hub.example.com/uci_hub/uci_net \
+          --mode server --engine-path /usr/local/bin/pikafish \
+          --insecure
 
   # Through an HTTP proxy without touching the GUI's environment
-  uci_shell --addr ws://10.0.0.5:11717/uci_net -e https_proxy=http://127.0.0.1:7897
+  uci_cli --addr ws://10.0.0.5:11717/uci_net -e https_proxy=http://127.0.0.1:7897
 
   # Inspect what would actually be used
-  uci_shell config
+  uci_cli config
 `)
 }
 
 func runShell(args []string, log *slog.Logger) {
-	fs := flag.NewFlagSet("uci_shell", flag.ExitOnError)
+	fs := flag.NewFlagSet("uci_cli", flag.ExitOnError)
 	configPath := fs.String("config", "", "path to shell.toml (default: beside the binary)")
 	addr := fs.String("addr", "", "gateway address, e.g. ws://host:11717/uci_net")
 	token := fs.String("token", "", "shared token")
@@ -251,10 +251,10 @@ func runShell(args []string, log *slog.Logger) {
 		fatal(log, err)
 	}
 	if err := cfg.Validate(); err != nil {
-		fmt.Fprintln(os.Stderr, "uci_shell:", err)
+		fmt.Fprintln(os.Stderr, "uci_cli:", err)
 		if cfg.Addr == "" {
-			fmt.Fprintln(os.Stderr, "  run: uci_shell init --addr ws://127.0.0.1:11717/uci_net")
-			fmt.Fprintln(os.Stderr, "  or:  uci_shell --addr ws://127.0.0.1:11717/uci_net")
+			fmt.Fprintln(os.Stderr, "  run: uci_cli init --addr ws://127.0.0.1:11717/uci_net")
+			fmt.Fprintln(os.Stderr, "  or:  uci_cli --addr ws://127.0.0.1:11717/uci_net")
 		}
 		os.Exit(2)
 	}
@@ -269,7 +269,7 @@ func runShell(args []string, log *slog.Logger) {
 // runInit writes the shell config. Fields not passed are inherited from an
 // existing config at the same path, so init can be re-run to change one value.
 func runInit(args []string) {
-	fs := flag.NewFlagSet("uci_shell init", flag.ExitOnError)
+	fs := flag.NewFlagSet("uci_cli init", flag.ExitOnError)
 	configPath := fs.String("config", "", "path to write (default: beside the binary)")
 	addr := fs.String("addr", "", "gateway address, host:port or ws://host:port")
 	token := fs.String("token", "", "shared token")
@@ -289,7 +289,7 @@ func runInit(args []string) {
 	if path == "" {
 		p, err := config.DefaultShellConfigPath()
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "uci_shell init:", err)
+			fmt.Fprintln(os.Stderr, "uci_cli init:", err)
 			os.Exit(1)
 		}
 		path = p
@@ -330,26 +330,26 @@ func runInit(args []string) {
 	}
 	var err error
 	if cfg.Env, err = envkv.Merge(cfg.Env, *env); err != nil {
-		fmt.Fprintln(os.Stderr, "uci_shell init:", err)
+		fmt.Fprintln(os.Stderr, "uci_cli init:", err)
 		os.Exit(2)
 	}
 	if cfg.PingInterval, err = durOr(*ping, cfg.PingInterval); err != nil {
-		fmt.Fprintln(os.Stderr, "uci_shell init:", err)
+		fmt.Fprintln(os.Stderr, "uci_cli init:", err)
 		os.Exit(2)
 	}
 	if cfg.IdleTimeout, err = durOr(*idle, cfg.IdleTimeout); err != nil {
-		fmt.Fprintln(os.Stderr, "uci_shell init:", err)
+		fmt.Fprintln(os.Stderr, "uci_cli init:", err)
 		os.Exit(2)
 	}
 	if err := cfg.Validate(); err != nil {
-		fmt.Fprintln(os.Stderr, "uci_shell init:", err)
+		fmt.Fprintln(os.Stderr, "uci_cli init:", err)
 		if cfg.Addr == "" {
-			fmt.Fprintln(os.Stderr, "  e.g. uci_shell init --addr ws://127.0.0.1:11717/uci_net")
+			fmt.Fprintln(os.Stderr, "  e.g. uci_cli init --addr ws://127.0.0.1:11717/uci_net")
 		}
 		os.Exit(2)
 	}
 	if err := config.WriteShellConfig(path, cfg); err != nil {
-		fmt.Fprintln(os.Stderr, "uci_shell init:", err)
+		fmt.Fprintln(os.Stderr, "uci_cli init:", err)
 		os.Exit(1)
 	}
 
@@ -380,18 +380,18 @@ func runInit(args []string) {
 
 // runConfig prints the effective configuration.
 func runConfig(args []string) {
-	fs := flag.NewFlagSet("uci_shell config", flag.ExitOnError)
+	fs := flag.NewFlagSet("uci_cli config", flag.ExitOnError)
 	configPath := fs.String("config", "", "path to read (default: beside the binary)")
 	_ = fs.Parse(args)
 
 	path := config.ResolveShellConfig(*configPath)
 	cfg, err := config.LoadShell(path)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "uci_shell config:", err)
+		fmt.Fprintln(os.Stderr, "uci_cli config:", err)
 		os.Exit(1)
 	}
 	if err := cfg.Validate(); err != nil {
-		fmt.Fprintln(os.Stderr, "uci_shell config:", err)
+		fmt.Fprintln(os.Stderr, "uci_cli config:", err)
 		os.Exit(2)
 	}
 	if path == "" {

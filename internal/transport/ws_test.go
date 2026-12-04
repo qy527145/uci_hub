@@ -135,10 +135,10 @@ func TestWithPathKeepsProxyPrefix(t *testing.T) {
 		"ws://host:11717/uci_net":      "ws://host:11717/uci_net",
 		"ws://host:11717/ws?session=1": "ws://host:11717/uci_net",
 		// A reverse-proxy mount prefix survives the rewrite.
-		"ws://host/uci_gateway/uci_net": "ws://host/uci_gateway/uci_net",
-		"ws://host/uci_gateway/":        "ws://host/uci_gateway/uci_net",
-		"wss://host/uci_gateway/ws?t=1": "wss://host/uci_gateway/uci_net",
-		"ws://host/a/b":                 "ws://host/a/uci_net",
+		"ws://host/uci_hub/uci_net": "ws://host/uci_hub/uci_net",
+		"ws://host/uci_hub/":        "ws://host/uci_hub/uci_net",
+		"wss://host/uci_hub/ws?t=1": "wss://host/uci_hub/uci_net",
+		"ws://host/a/b":             "ws://host/a/uci_net",
 	}
 	for in, want := range cases {
 		if got := transport.WithPath(in, transport.ClientWSPath); got != want {

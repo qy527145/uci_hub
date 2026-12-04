@@ -5,8 +5,8 @@
 ## 1. 包结构
 
 ```
-cmd/uci_gateway/        网关：flag / init / config
-cmd/uci_shell/          适配器：flag / init / config
+cmd/uci_hub/        网关：flag / init / config
+cmd/uci_cli/          适配器：flag / init / config
 
 internal/protocol/      ws-ucinet 信封、消息类型、HELLO/WELCOME
 internal/link/          一条连接：双向握手、UCI_IN/UCI_OUT 通道、保活、关闭
@@ -103,8 +103,8 @@ loads map[engineID]int        每个引擎已用会话数
 ## 5. 构建
 
 ```sh
-go build -o bin/uci_gateway ./cmd/uci_gateway
-go build -o bin/uci_shell ./cmd/uci_shell
+go build -o bin/uci_hub ./cmd/uci_hub
+go build -o bin/uci_cli ./cmd/uci_cli
 
 bun run build          # 前端 + 两个二进制
 bun run dev            # 前端 HMR + go run 网关

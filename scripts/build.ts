@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-// Cross-compiles the two binaries: uci_shell + uci_gateway.
+// Cross-compiles the two binaries: uci_cli + uci_hub.
 //   bun scripts/build.ts            -> host OS/arch
 //   bun scripts/build.ts linux      -> linux amd64
 //   bun scripts/build.ts mac        -> darwin arm64
@@ -39,8 +39,8 @@ const env = {
 }
 
 const binaries = [
-  { name: "uci_gateway", pkg: "./cmd/uci_gateway" },
-  { name: "uci_shell", pkg: "./cmd/uci_shell" },
+  { name: "uci_hub", pkg: "./cmd/uci_hub" },
+  { name: "uci_cli", pkg: "./cmd/uci_cli" },
 ]
 
 for (const b of binaries) {

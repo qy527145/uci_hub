@@ -2,7 +2,7 @@
 # install-compute.sh — turn this machine into compute for a hub.
 #
 # It installs (or expects) a UCI engine, writes shell.toml in server mode, and
-# registers a systemd service running `uci_shell --mode server`.
+# registers a systemd service running `uci_cli --mode server`.
 #
 #   GW_URL=ws://192.168.145.125:11717/uci_net TOKEN=secret \
 #   ENGINE_URL=https://example.com/pikafish NNUE_URL=https://example.com/net.nnue \
@@ -11,8 +11,8 @@
 # Placeholders:
 #   GW_URL         gateway ws endpoint (required)
 #   TOKEN          shared token, when the gateway has one
-#   SHELL_BIN      local uci_shell binary (skips download)
-#   SHELL_URL      download URL for uci_shell
+#   SHELL_BIN      local uci_cli binary (skips download)
+#   SHELL_URL      download URL for uci_cli
 #   ENGINE_URL     download URL for the engine binary
 #   NNUE_URL       download URL for the NNUE weights (optional)
 #   ENGINE_PATH    where the engine lives (default /opt/uci_hub/engine)
@@ -52,14 +52,14 @@ fetch() {
 mkdir -p "$CONF_DIR" "$BIN_DIR" "$(dirname "$ENGINE_PATH")"
 
 if [ -n "$SHELL_BIN" ]; then
-    say "installing uci_shell from $SHELL_BIN"
-    install -m 0755 "$SHELL_BIN" "$BIN_DIR/uci_shell"
+    say "installing uci_cli from $SHELL_BIN"
+    install -m 0755 "$SHELL_BIN" "$BIN_DIR/uci_cli"
 else
     [ -n "$SHELL_URL" ] || die "set SHELL_BIN or SHELL_URL"
-    say "downloading uci_shell"
+    say "downloading uci_cli"
     tmp="$(mktemp)"
     fetch "$SHELL_URL" "$tmp"
-    install -m 0755 "$tmp" "$BIN_DIR/uci_shell"
+    install -m 0755 "$tmp" "$BIN_DIR/uci_cli"
     rm -f "$tmp"
 fi
 
@@ -78,7 +78,7 @@ fi
 set -- --addr "$GW_URL" --mode server --engine-path "$ENGINE_PATH" --max-sessions "$SLOTS"
 [ -n "$TOKEN" ] && set -- "$@" --token "$TOKEN"
 [ -n "$NODE_ID" ] && set -- "$@" --node-id "$NODE_ID"
-"$BIN_DIR/uci_shell" init --config "$CONF_DIR/shell.toml" "$@"
+"$BIN_DIR/uci_cli" init --config "$CONF_DIR/shell.toml" "$@"
 
 cat >>"$CONF_DIR/shell.toml" <<EOF
 
@@ -87,13 +87,13 @@ Threads = "$THREADS"
 Hash = "$HASH"
 EOF
 
-cat >/etc/systemd/system/uci_shell_compute.service <<EOF
+cat >/etc/systemd/system/uci_cli_compute.service <<EOF
 [Unit]
-Description=uci_shell compute endpoint (ws-ucinet provider)
+Description=uci_cli compute endpoint (ws-ucinet provider)
 After=network-online.target
 
 [Service]
-ExecStart=$BIN_DIR/uci_shell --config $CONF_DIR/shell.toml
+ExecStart=$BIN_DIR/uci_cli --config $CONF_DIR/shell.toml
 Restart=always
 RestartSec=2
 
@@ -102,7 +102,7 @@ WantedBy=multi-user.target
 EOF
 
 systemctl daemon-reload
-systemctl enable --now uci_shell_compute.service
+systemctl enable --now uci_cli_compute.service
 
 say "compute attached to $GW_URL with $SLOTS sessions"
 say "engine: $ENGINE_PATH"

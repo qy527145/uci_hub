@@ -18,7 +18,10 @@ function sourceKind(s: SourceStatus) {
 export default function Overview({ status }: { status: Status | null }) {
   const s = status
   const available = s?.sources.filter((x) => x.available).length ?? 0
+  const sources = s?.sources.length ?? 0
   const seats = s?.sources.reduce((n, x) => n + (x.max_sessions || 0), 0) ?? 0
+  // Capacity that is actually servable right now (enabled and not full).
+  const onlineSeats = s?.sources.reduce((n, x) => n + (x.available ? x.max_sessions || 0 : 0), 0) ?? 0
   const used = s?.sources.reduce((n, x) => n + x.load, 0) ?? 0
 
   return (
@@ -27,8 +30,17 @@ export default function Overview({ status }: { status: Status | null }) {
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 24 }}>
           <Stat label="Uptime" value={s ? uptime(s.uptime_sec) : '—'} hint={s?.addr} />
           <Stat label="在线会话" value={s?.sessions.length ?? 0} hint={`${used} 个会话在用`} tone={used ? 'baize' : undefined} />
-          <Stat label="算力来源" value={s?.sources.length ?? 0} hint={`${available} 个可用`} tone={available ? 'baize' : 'clay'} />
-          <Stat label="会话上限合计" value={seats || '—'} hint="0 表示不限额" />
+          <Stat
+            label="算力来源"
+            value={s ? `${available}/${sources}` : '—'}
+            hint={`${available} 个可用`}
+            tone={available ? 'baize' : 'clay'}
+          />
+          <Stat
+            label="会话上限合计"
+            value={s ? (seats ? `${onlineSeats}/${seats}` : '∞') : '—'}
+            hint={seats ? '在线 / 合计，0 表示不限额' : '不限额'}
+          />
           <Stat label="协议" value="ws-ucinet/1" hint="WebSocket · JSON 信封" />
         </div>
       </Card>
@@ -57,7 +69,7 @@ export default function Overview({ status }: { status: Status | null }) {
               </tr>
             ))
           ) : (
-            <EmptyRow colSpan={6} text="还没有算力。启动一个算力端：uci_shell --addr ... --mode server --engine-path ENGINE" />
+            <EmptyRow colSpan={6} text="还没有算力。启动一个算力端：uci_cli --addr ... --mode server --engine-path ENGINE" />
           )}
         </Table>
       </Card>
@@ -93,17 +105,17 @@ export default function Overview({ status }: { status: Status | null }) {
             <Td>—</Td>
           </tr>
           <tr>
-            <Td mono>uci_shell --mode client</Td>
+            <Td mono>uci_cli --mode client</Td>
             <Td>ws-ucinet（拨出）</Td>
             <Td>stdio-uci</Td>
           </tr>
           <tr>
-            <Td mono>uci_shell --mode server</Td>
+            <Td mono>uci_cli --mode server</Td>
             <Td>stdio-uci（拉起引擎）</Td>
             <Td>ws-ucinet（拨出）</Td>
           </tr>
           <tr>
-            <Td mono>uci_gateway</Td>
+            <Td mono>uci_hub</Td>
             <Td>stdio-uci（本地引擎）、ws-ucinet（接收拨入算力）</Td>
             <Td>ws-ucinet（服务拨入客户端）</Td>
           </tr>

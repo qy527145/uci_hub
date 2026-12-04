@@ -4,5 +4,5 @@ web/dist/
 *.toml.local
 gateway-state.json
 .dev-state.json
-/uci_gateway
-/uci_shell
+/uci_hub
+/uci_cli

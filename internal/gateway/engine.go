@@ -2,7 +2,6 @@ package gateway
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -108,15 +107,8 @@ func (e *EngineConfig) normalize() error {
 	if e.MaxSessions < 0 {
 		return fmt.Errorf("gateway: engine %q max_sessions cannot be negative", e.ID)
 	}
-	info, err := os.Stat(e.Path)
-	if err != nil {
+	if err := engine.CheckPath(e.Path); err != nil {
 		return fmt.Errorf("gateway: engine %q path %q: %w", e.ID, e.Path, err)
-	}
-	if info.IsDir() {
-		return fmt.Errorf("gateway: engine %q path %q is a directory", e.ID, e.Path)
-	}
-	if info.Mode().Perm()&0o111 == 0 {
-		return fmt.Errorf("gateway: engine %q path %q is not executable", e.ID, e.Path)
 	}
 	return nil
 }

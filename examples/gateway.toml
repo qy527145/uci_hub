@@ -1,4 +1,4 @@
-# uci_gateway hub
+# uci_hub
 #
 # One port: console + admin API + ws-ucinet. Engines are optional; without any,
 # this gateway is a pure scheduler fed by compute shells.

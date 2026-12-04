@@ -150,20 +150,26 @@ function Command({ step, label, text, tone }: { step?: string; label: string; te
   )
 }
 
-/** Download + run as one copyable block. Kept explicit per platform so the
- *  Windows variant does not stretch the card with one very long line. */
+/** Download + run as one copyable block. The POSIX variant folds long lines
+ *  with trailing backslashes; Windows gets one line per command, because a
+ *  folded command pasted into cmd.exe runs in pieces. */
 function buildCommands(url: string, platform: Platform, ws: string, token: string) {
   const win = platform === 'windows'
-  const fetch = win ? `curl.exe -fLo uci_shell.exe ${url}` : `curl -fLo uci_shell ${url}`
-  const run = win ? '.\\uci_shell.exe' : './uci_shell'
+  const fetch = win ? `curl.exe -fLo uci_cli.exe ${url}` : `curl -fLo uci_cli ${url}`
+  const run = win ? '.\\uci_cli.exe' : './uci_cli'
   const posix = (tail: string[], fold = false) =>
-    `${fetch} \\\n  && chmod +x uci_shell \\\n  && ${run} ${tail[0]}${fold ? ' \\\n' + tail.slice(1).map((a) => `       ${a}`).join(' \\\n') : ' ' + tail.slice(1).join(' ')}`
+    `${fetch} \\\n  && chmod +x uci_cli \\\n  && ${run} ${tail[0]}${fold ? ' \\\n' + tail.slice(1).map((a) => `       ${a}`).join(' \\\n') : ' ' + tail.slice(1).join(' ')}`
   if (win) {
+    // One line, no backtick continuations: cmd.exe has no line-continuation
+    // character and a multi-line paste may execute before the whole command
+    // is in.
+    const one = (tail: string) => `${fetch} && ${run} ${tail}`
+    const server = `--addr ${ws} --mode server --engine-path ENGINE_PATH${token}`
     return {
-      client: `${fetch}\n${run} --addr ${ws}${token}`,
-      clientInit: `${fetch}\n${run} init --addr ${ws}${token}`,
-      compute: `${fetch}\n${run} --addr ${ws} \`\n    --mode server \`\n    --engine-path ENGINE_PATH${token ? ` \`\n    ${token}` : ''}`,
-      computeInit: `${fetch}\n${run} init --addr ${ws} \`\n    --mode server \`\n    --engine-path ENGINE_PATH${token ? ` \`\n    ${token}` : ''}`,
+      client: one(`--addr ${ws}${token}`),
+      clientInit: one(`init --addr ${ws}${token}`),
+      compute: one(server),
+      computeInit: one(`init ${server}`),
     }
   }
   return {
@@ -215,7 +221,7 @@ export default function Guide() {
   const clientInit = cmds?.clientInit ?? ''
   const computeCmd = cmds?.compute ?? ''
   const computeInit = cmds?.computeInit ?? ''
-  const runOnly = platform === 'windows' ? '.\\uci_shell.exe' : './uci_shell'
+  const runOnly = platform === 'windows' ? '.\\uci_cli.exe' : './uci_cli'
 
   return (
     <div style={{ display: 'grid', gap: 18 }}>
@@ -273,13 +279,13 @@ export default function Guide() {
                   whiteSpace: 'nowrap',
                 }}
               >
-                下载 uci_shell
+                下载 uci_cli
               </a>
             )}
           </div>
         ) : (
           <p style={{ fontSize: '0.8rem', color: 'var(--slate)' }}>
-            网关的 downloads 目录里还没有 shell 二进制。把 <code style={{ fontFamily: 'var(--mono)' }}>uci_shell-linux-amd64</code>{' '}
+            网关的 downloads 目录里还没有 shell 二进制。把 <code style={{ fontFamily: 'var(--mono)' }}>uci_cli-linux-amd64</code>{' '}
             之类的文件放进去（或设置 <code style={{ fontFamily: 'var(--mono)' }}>UCI_HUB_DOWNLOADS</code>），刷新本页即可出现。
           </p>
         )}
@@ -328,7 +334,7 @@ export default function Guide() {
             <Command step="1" label="下载并启动" text={computeCmd} tone="brass" />
             <Command step="2" label="下载并写入 init 配置" text={computeInit} />
             <p style={{ fontSize: '0.74rem', color: 'var(--slate)', marginTop: 12 }}>
-              一个 <code style={{ fontFamily: 'var(--mono)' }}>--slots</code> 链接对应一个并发会话；引擎在网关第一次发命令时才拉起，
+              一个 <code style={{ fontFamily: 'var(--mono)' }}>--max-sessions</code> 链接对应一个并发会话；引擎在网关第一次发命令时才拉起，
               空闲链接不占资源。
             </p>
           </>
@@ -341,9 +347,9 @@ export default function Guide() {
         <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8rem' }}>
           <tbody>
             {[
-              ['uci_shell --mode client', 'stdio-uci 母口（GUI 接入）', 'ws-ucinet 公口（拨向网关）'],
-              ['uci_shell --mode server', 'stdio-uci 公口（拉起引擎）', 'ws-ucinet 母口（拨向网关）'],
-              ['uci_gateway', 'stdio-uci 公口（本地引擎）', 'ws-ucinet 母口（服务拨入的客户端）'],
+              ['uci_cli --mode client', 'stdio-uci 母口（GUI 接入）', 'ws-ucinet 公口（拨向网关）'],
+              ['uci_cli --mode server', 'stdio-uci 公口（拉起引擎）', 'ws-ucinet 母口（拨向网关）'],
+              ['uci_hub', 'stdio-uci 公口（本地引擎）', 'ws-ucinet 母口（服务拨入的客户端）'],
             ].map(([a, b, c]) => (
               <tr key={a}>
                 <td style={{ padding: '8px 0', fontFamily: 'var(--mono)', color: 'var(--ivory-dim)' }}>{a}</td>

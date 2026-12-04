@@ -47,17 +47,17 @@ ws-ucinet 的每条连接，拨号方在 `HELLO` 里声明 `role`：
 |---|---|---|
 | 原生 UCI 引擎 | — | stdio-uci |
 | 棋类界面 | stdio-uci | — |
-| `uci_shell --mode client` | ws-ucinet（拨出） | stdio-uci（给 GUI） |
-| `uci_shell --mode server` | stdio-uci（拉起引擎） | ws-ucinet（拨出） |
-| `uci_gateway` | stdio-uci（本地引擎）、ws-ucinet（接收拨入算力） | ws-ucinet（服务拨入客户端） |
+| `uci_cli --mode client` | ws-ucinet（拨出） | stdio-uci（给 GUI） |
+| `uci_cli --mode server` | stdio-uci（拉起引擎） | ws-ucinet（拨出） |
+| `uci_hub` | stdio-uci（本地引擎）、ws-ucinet（接收拨入算力） | ws-ucinet（服务拨入客户端） |
 
-一个 `uci_gateway` 的监听端口同时承载两种身份，靠 `HELLO.role` 分流。这就是"一个端口、两个逻辑端口"。
+一个 `uci_hub` 的监听端口同时承载两种身份，靠 `HELLO.role` 分流。这就是"一个端口、两个逻辑端口"。
 
 ---
 
 ## 3. 三个角色，职责边界
 
-### 3.1 uci_gateway —— 唯一的服务端
+### 3.1 uci_hub —— 唯一的服务端
 
 - 监听一个 HTTP 端口：`/` 控制台、`/api/*` 管理接口、`/uci_net` WS 端点。
 - 用电器侧：`stdio-uci` 公口拉起本地引擎（可配多个，`--engine-path` 可重复）；接收算力端拨入的 `ws-ucinet` 母口。
@@ -66,7 +66,7 @@ ws-ucinet 的每条连接，拨号方在 `HELLO` 里声明 `role`：
 
 职责：鉴权、会话到算力的绑定、多个本地引擎的进程管理、算力槽位聚合、控制台（含引擎与算力节点的启用/停用）。网关不解释 UCI 语义，只按行转发。
 
-### 3.2 uci_shell —— 唯一的适配器
+### 3.2 uci_cli —— 唯一的适配器
 
 - `--mode client`（默认）：对 GUI 是 stdio-uci 母口，对网关是 ws-ucinet 公口。它让一个只认 stdio 的界面用一个只认 ws 的网关。
 - `--mode server`：对本地引擎是 stdio-uci 公口，对网关是 ws-ucinet 母口。它让一台只认 stdio 的引擎成为网关的算力。
@@ -80,7 +80,7 @@ ws-ucinet 的每条连接，拨号方在 `HELLO` 里声明 `role`：
 网关不拨号，所以级联只能通过 ports 组合：
 
 ```
-GW_B 用 --engine-path 拉起 ./uci_shell --mode client --addr ws://GW_A/uci_net
+GW_B 用 --engine-path 拉起 ./uci_cli --mode client --addr ws://GW_A/uci_net
 ```
 
 对 GW_B 来说，那条链路就是一个普通的 stdio-uci 引擎；对 GW_A 来说，GW_B 就是一个普通的客户端。级联是配置的自然结果，没有专门代码，也没有跳数账本。
@@ -112,7 +112,7 @@ GW_B 用 --engine-path 拉起 ./uci_shell --mode client --addr ws://GW_A/uci_net
 | 静态 `[[backends]]` | 网关不拨号 |
 | 计费 / 用量落库 / 租户接口 | 与端口模型无关，等需要时再加 |
 | 静态后端探活、跳数上限 | 没有出站链路，没有环 |
-| 多合一 `uci_hub` 二进制 | 只保留 `uci_gateway` 与 `uci_shell` |
+| 多合一 `uci_hub` 二进制 | 只保留 `uci_hub` 与 `uci_cli` |
 
 ---
 

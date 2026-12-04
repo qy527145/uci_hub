@@ -11,13 +11,13 @@ func TestParseShellName(t *testing.T) {
 		name, osName, arch string
 		ok                 bool
 	}{
-		{"uci_shell-linux-amd64", "linux", "amd64", true},
-		{"uci_shell-darwin-arm64", "darwin", "arm64", true},
-		{"uci_shell-windows-amd64.exe", "windows", "amd64", true},
-		{"uci_shell", "", "", false},
-		{"uci_shell-linux", "", "", false},
-		{"uci_shell-", "", "", false},
-		{"uci_gateway-linux-amd64", "", "", false},
+		{"uci_cli-linux-amd64", "linux", "amd64", true},
+		{"uci_cli-darwin-arm64", "darwin", "arm64", true},
+		{"uci_cli-windows-amd64.exe", "windows", "amd64", true},
+		{"uci_cli", "", "", false},
+		{"uci_cli-linux", "", "", false},
+		{"uci_cli-", "", "", false},
+		{"uci_hub-linux-amd64", "", "", false},
 	}
 	for _, c := range cases {
 		gotOS, gotArch, ok := parseShellName(c.name)
@@ -32,10 +32,10 @@ func TestListDownloads(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("UCI_HUB_DOWNLOADS", dir)
 	for _, name := range []string{
-		"uci_shell-windows-amd64.exe",
-		"uci_shell-linux-amd64",
-		"uci_shell-darwin-arm64",
-		"uci_gateway-linux-amd64",
+		"uci_cli-windows-amd64.exe",
+		"uci_cli-linux-amd64",
+		"uci_cli-darwin-arm64",
+		"uci_hub-linux-amd64",
 		"README.txt",
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte("bin"), 0o644); err != nil {
@@ -50,7 +50,7 @@ func TestListDownloads(t *testing.T) {
 			t.Errorf("%s size = %d, want 3", d.Name, d.Size)
 		}
 	}
-	want := []string{"uci_shell-linux-amd64", "uci_shell-darwin-arm64", "uci_shell-windows-amd64.exe"}
+	want := []string{"uci_cli-linux-amd64", "uci_cli-darwin-arm64", "uci_cli-windows-amd64.exe"}
 	if len(names) != len(want) {
 		t.Fatalf("downloads = %v, want %v", names, want)
 	}

@@ -278,7 +278,7 @@ func (g *Server) statusSnapshot() StatusSnapshot {
 }
 
 // DownloadInfo is one client binary the console offers. Names follow
-// uci_shell-<os>-<arch>[.exe], which is what scripts/build.ts produces.
+// uci_cli-<os>-<arch>[.exe], which is what scripts/build.ts produces.
 type DownloadInfo struct {
 	Name string `json:"name"`
 	OS   string `json:"os"`
@@ -300,7 +300,7 @@ func listDownloads() []DownloadInfo {
 	out := make([]DownloadInfo, 0, len(entries))
 	for _, e := range entries {
 		name := e.Name()
-		if e.IsDir() || !strings.HasPrefix(name, "uci_shell") {
+		if e.IsDir() || !strings.HasPrefix(name, "uci_cli") {
 			continue
 		}
 		osName, arch, ok := parseShellName(name)
@@ -322,13 +322,13 @@ func listDownloads() []DownloadInfo {
 	return out
 }
 
-// parseShellName splits uci_shell-linux-amd64.exe into its parts. A bare
-// "uci_shell" (no suffix) describes the host build and is not offered.
+// parseShellName splits uci_cli-linux-amd64.exe into its parts. A bare
+// "uci_cli" (no suffix) describes the host build and is not offered.
 func parseShellName(name string) (osName, arch string, ok bool) {
-	if !strings.HasPrefix(name, "uci_shell") {
+	if !strings.HasPrefix(name, "uci_cli") {
 		return "", "", false
 	}
-	rest := strings.TrimPrefix(name, "uci_shell")
+	rest := strings.TrimPrefix(name, "uci_cli")
 	rest = strings.TrimSuffix(rest, ".exe")
 	rest = strings.TrimPrefix(rest, "-")
 	parts := strings.SplitN(rest, "-", 2)

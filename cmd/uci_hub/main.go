@@ -1,4 +1,4 @@
-// Command uci_gateway is the hub: one HTTP port serves the web console, the
+// Command uci_hub is the hub: one HTTP port serves the web console, the
 // admin API and the ws-ucinet endpoint. Consumers (client shells) dial in and
 // get a session; providers (compute shells) dial in and park slots. With an
 // engine path configured the gateway also spawns engines of its own.
@@ -42,14 +42,14 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprint(os.Stdout, `uci_gateway — ws-ucinet hub: console + admin API + engine sessions
+	fmt.Fprint(os.Stdout, `uci_hub — ws-ucinet hub: console + admin API + engine sessions
 
 USAGE
-  uci_gateway [options]          run
-  uci_gateway init [options]     write gateway.toml, then run later with no options
-  uci_gateway config [options]   print the effective configuration
-  uci_gateway version            print version
-  uci_gateway help               this page
+  uci_hub [options]          run
+  uci_hub init [options]     write gateway.toml, then run later with no options
+  uci_hub config [options]   print the effective configuration
+  uci_hub version            print version
+  uci_hub help               this page
 
 SURFACES
   One TCP port carries everything:
@@ -126,7 +126,7 @@ ENVIRONMENT
                            (default: ./downloads)
 
 FILES
-  gateway.toml       Written by "uci_gateway init" (mode 0600). Holds listen
+  gateway.toml       Written by "uci_hub init" (mode 0600). Holds listen
                      address, tokens and the [[engines]] list. Edits made in
                      the admin console are written back here.
   gateway-state.json Operator's enable/disable choice per compute node.
@@ -139,36 +139,36 @@ ADMIN CONSOLE
 
 EXAMPLES
   # One gateway with one local engine and the web console
-  uci_gateway --host 0.0.0.0 --port 11717 \
-              --engine-path /usr/local/bin/pikafish \
-              --admin-token "$(openssl rand -hex 16)"
+  uci_hub --host 0.0.0.0 --port 11717 \
+          --engine-path /usr/local/bin/pikafish \
+          --admin-token "$(openssl rand -hex 16)"
 
   # Several local engines, 8 sessions each
-  uci_gateway --engine-path /opt/pikafish --engine-path /opt/stockfish \
-              --engine-max-sessions 8
+  uci_hub --engine-path /opt/pikafish --engine-path /opt/stockfish \
+          --engine-max-sessions 8
 
   # Pure scheduler: no local engine, compute comes from shells that dial in
-  uci_gateway --port 11717
+  uci_hub --port 11717
 
   # Write a config once, then start with no arguments
-  uci_gateway init --host 0.0.0.0 --port 11717 \
-                   --engine-path /usr/local/bin/pikafish --engine-max-sessions 4
-  uci_gateway
+  uci_hub init --host 0.0.0.0 --port 11717 \
+               --engine-path /usr/local/bin/pikafish --engine-max-sessions 4
+  uci_hub
 
   # Protect the admin page
-  ADMIN_TOKEN=choose-a-secret uci_gateway --engine-path /opt/pikafish
+  ADMIN_TOKEN=choose-a-secret uci_hub --engine-path /opt/pikafish
 
   # Cascading: GW_B treats "a client shell pointing at GW_A" as its engine
-  uci_gateway --engine-path /usr/local/bin/uci_shell \
-              --engine-arg --addr --engine-arg ws://GW_A:11717/uci_net
+  uci_hub --engine-path /usr/local/bin/uci_cli \
+          --engine-arg --addr --engine-arg ws://GW_A:11717/uci_net
 
   # Inspect the effective configuration
-  uci_gateway config
+  uci_hub config
 `)
 }
 
 func run(args []string, log *slog.Logger) {
-	fs := flag.NewFlagSet("uci_gateway", flag.ExitOnError)
+	fs := flag.NewFlagSet("uci_hub", flag.ExitOnError)
 	configPath := fs.String("config", "", "path to gateway.toml (default: beside the binary)")
 	host := fs.String("host", "0.0.0.0", "listen host")
 	port := fs.Int("port", 11717, "listen port (console + admin API + ws-ucinet)")
@@ -239,7 +239,7 @@ func run(args []string, log *slog.Logger) {
 // runInit writes the gateway config. Fields not passed are inherited from an
 // existing config at the same path, so init can be re-run to add an engine.
 func runInit(args []string) {
-	fs := flag.NewFlagSet("uci_gateway init", flag.ExitOnError)
+	fs := flag.NewFlagSet("uci_hub init", flag.ExitOnError)
 	configPath := fs.String("config", "", "path to write (default: beside the binary)")
 	host := fs.String("host", "", "listen host")
 	port := fs.Int("port", 0, "listen port")
@@ -255,7 +255,7 @@ func runInit(args []string) {
 	if path == "" {
 		p, err := config.DefaultGatewayConfigPath()
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "uci_gateway init:", err)
+			fmt.Fprintln(os.Stderr, "uci_hub init:", err)
 			os.Exit(1)
 		}
 		path = p
@@ -286,11 +286,11 @@ func runInit(args []string) {
 		cfg.AdminToken = *adminToken
 	}
 	if err := cfg.Validate(); err != nil {
-		fmt.Fprintln(os.Stderr, "uci_gateway init:", err)
+		fmt.Fprintln(os.Stderr, "uci_hub init:", err)
 		os.Exit(2)
 	}
 	if err := config.WriteGatewayConfig(path, cfg); err != nil {
-		fmt.Fprintln(os.Stderr, "uci_gateway init:", err)
+		fmt.Fprintln(os.Stderr, "uci_hub init:", err)
 		os.Exit(1)
 	}
 
@@ -314,18 +314,18 @@ func runInit(args []string) {
 
 // runConfig prints the effective configuration.
 func runConfig(args []string) {
-	fs := flag.NewFlagSet("uci_gateway config", flag.ExitOnError)
+	fs := flag.NewFlagSet("uci_hub config", flag.ExitOnError)
 	configPath := fs.String("config", "", "path to read (default: beside the binary)")
 	_ = fs.Parse(args)
 
 	path := config.ResolveGatewayConfig(*configPath)
 	cfg, err := config.LoadGateway(path)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "uci_gateway config:", err)
+		fmt.Fprintln(os.Stderr, "uci_hub config:", err)
 		os.Exit(1)
 	}
 	if err := cfg.Validate(); err != nil {
-		fmt.Fprintln(os.Stderr, "uci_gateway config:", err)
+		fmt.Fprintln(os.Stderr, "uci_hub config:", err)
 		os.Exit(2)
 	}
 	if path == "" {

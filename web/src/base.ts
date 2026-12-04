@@ -1,5 +1,5 @@
 // The console can be mounted under a reverse-proxy prefix (nginx
-// `location /uci_gateway/`, for instance). Everything the page touches — the
+// `location /uci_hub/`, for instance). Everything the page touches — the
 // admin API, the uci_net WebSocket, the download links — lives under that same
 // prefix, so it is derived from the address the page was actually loaded from
 // instead of assuming the site root.
@@ -9,7 +9,7 @@ function trimMount(path: string): string {
   return path.replace(/\/index\.html?$/i, '').replace(/\/+$/, '')
 }
 
-/** The prefix the console is served under, e.g. "" or "/uci_gateway". */
+/** The prefix the console is served under, e.g. "" or "/uci_hub". */
 export function basePath(): string {
   if (typeof location === 'undefined') return ''
   return trimMount(location.pathname)

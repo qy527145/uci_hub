@@ -8,7 +8,7 @@ const GW_PORT = 11717
 const VITE_PORT = 5173
 
 const gateway = Bun.spawn(
-  ["go", "run", "./cmd/uci_gateway", "--host", "127.0.0.1", "--port", String(GW_PORT), "--state", ".dev-state.json"],
+  ["go", "run", "./cmd/uci_hub", "--host", "127.0.0.1", "--port", String(GW_PORT), "--state", ".dev-state.json"],
   { stdout: "inherit", stderr: "inherit" },
 )
 

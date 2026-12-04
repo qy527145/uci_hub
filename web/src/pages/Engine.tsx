@@ -180,7 +180,7 @@ export default function Engine() {
           ) : (
             <EmptyRow
               colSpan={6}
-              text="还没有本地引擎。也可以一个都不配，改用 uci_shell --mode server 拨入的算力。"
+              text="还没有本地引擎。也可以一个都不配，改用 uci_cli --mode server 拨入的算力。"
             />
           )}
         </Table>

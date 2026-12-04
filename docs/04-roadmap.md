@@ -4,9 +4,9 @@
 
 - [x] **端口模型**：公口/母口由 `HELLO.role` 决定，连接方向与端口身份解耦。
 - [x] **ws-ucinet/1**：JSON 信封、HELLO/WELCOME/AUTH、`UCI_IN`/`UCI_OUT`、PING/PONG/CLOSE/ERROR。
-- [x] **uci_gateway**：单端口（控制台 + 管理 API + WS）、多个本地引擎（每个引擎每会话一进程，按负载分配、可启停）、拨入算力槽位、`node_id` 聚合、启停、状态持久化。
-- [x] **uci_shell client**：stdio-uci 母口 ↔ ws-ucinet 公口，断线重连、本地兜底、脚本输入排空。
-- [x] **uci_shell server**：stdio-uci 公口（拉起引擎）↔ ws-ucinet 母口（拨出），按 `--max-sessions` 维护会话上限。
+- [x] **uci_hub**：单端口（控制台 + 管理 API + WS）、多个本地引擎（每个引擎每会话一进程，按负载分配、可启停）、拨入算力槽位、`node_id` 聚合、启停、状态持久化。
+- [x] **uci_cli client**：stdio-uci 母口 ↔ ws-ucinet 公口，断线重连、本地兜底、脚本输入排空。
+- [x] **uci_cli server**：stdio-uci 公口（拉起引擎）↔ ws-ucinet 母口（拨出），按 `--max-sessions` 维护会话上限。
 - [x] **init / config**：两个二进制都能写/读 TOML；GUI 无参启动。
 - [x] **控制台**：概览、本地引擎（增删改 + 启停）、接入引导。
 - [x] **测试**：端到端、竞态检测。

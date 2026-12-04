@@ -207,7 +207,7 @@ func TestDefaultStatePath(t *testing.T) {
 
 func TestResolveConfigOrder(t *testing.T) {
 	dir := t.TempDir()
-	exe := filepath.Join(dir, "uci_shell")
+	exe := filepath.Join(dir, "uci_cli")
 	if err := os.WriteFile(exe, []byte("x"), 0o755); err != nil {
 		t.Fatal(err)
 	}

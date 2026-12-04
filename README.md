@@ -20,23 +20,23 @@
 |---|---|---|
 | 原生 UCI 引擎（皮卡鱼等） | — | stdio-uci |
 | 棋类界面 | stdio-uci | — |
-| `uci_shell --mode client` | ws-ucinet（拨向网关） | stdio-uci（给 GUI） |
-| `uci_shell --mode server` | stdio-uci（拉起引擎） | ws-ucinet（拨向网关） |
-| `uci_gateway` | stdio-uci（本地引擎，可配多个） | ws-ucinet（服务拨入的客户端） |
+| `uci_cli --mode client` | ws-ucinet（拨向网关） | stdio-uci（给 GUI） |
+| `uci_cli --mode server` | stdio-uci（拉起引擎） | ws-ucinet（拨向网关） |
+| `uci_hub` | stdio-uci（本地引擎，可配多个） | ws-ucinet（服务拨入的客户端） |
 
-`uci_gateway` 在同一个 WS 端口上同时承载两种身份：客户端用公口拨进来取算力，算力端用母口拨进来给算力。**网关从不回拨**，所以客户端和算力机都可以在 NAT 后面。
+`uci_hub` 在同一个 WS 端口上同时承载两种身份：客户端用公口拨进来取算力，算力端用母口拨进来给算力。**网关从不回拨**，所以客户端和算力机都可以在 NAT 后面。
 
 ## 三种用法
 
 ```sh
 # 服务端：控制台 + 管理 API + WS + 本地引擎（--engine-path 可重复，配多个）
-uci_gateway --host 0.0.0.0 --port 11717 --engine-path <UCI_ENGINE_PATH>
+uci_hub --host 0.0.0.0 --port 11717 --engine-path <UCI_ENGINE_PATH>
 
 # 客户端：把 shell 当引擎加载进棋类 GUI
-uci_shell --addr ws://192.168.145.125:11717/uci_net --mode client
+uci_cli --addr ws://192.168.145.125:11717/uci_net --mode client
 
 # 算力端：把这台机器的引擎变成网关的算力
-uci_shell --addr ws://192.168.145.125:11717/uci_net --mode server --engine-path <UCI_ENGINE_PATH>
+uci_cli --addr ws://192.168.145.125:11717/uci_net --mode server --engine-path <UCI_ENGINE_PATH>
 ```
 
 三种角色可以任意组合：网关自己带一个或多个引擎时，启用中的本地引擎和拨入的算力端一起参与分配；一个网关没有本地引擎时，纯靠算力端供能。
@@ -46,17 +46,17 @@ uci_shell --addr ws://192.168.145.125:11717/uci_net --mode server --engine-path 
 棋类 GUI 通常不能传命令行参数，所以 shell 支持一次 `init`、之后无参启动：
 
 ```sh
-uci_shell init --addr ws://192.168.145.125:11717/uci_net --mode client --token TOKEN
-uci_shell            # 自动读取二进制同级的 shell.toml
+uci_cli init --addr ws://192.168.145.125:11717/uci_net --mode client --token TOKEN
+uci_cli            # 自动读取二进制同级的 shell.toml
 ```
 
-网关同理（`uci_gateway init` / `uci_gateway config`）。
+网关同理（`uci_hub init` / `uci_hub config`）。
 
 ## 构建
 
 ```sh
-go build -o bin/uci_gateway ./cmd/uci_gateway
-go build -o bin/uci_shell ./cmd/uci_shell
+go build -o bin/uci_hub ./cmd/uci_hub
+go build -o bin/uci_cli ./cmd/uci_cli
 
 # 或者用 bun 脚本交叉编译
 bun run build

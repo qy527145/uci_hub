@@ -259,7 +259,7 @@ func isLoopbackHost(host string) bool {
 // WithPath returns addr with the given ws-ucinet path, replacing a bare host
 // or an explicitly dialed endpoint. A directory part in front of the endpoint
 // is kept, because the gateway may sit behind a reverse proxy that mounts it
-// under a prefix such as /uci_gateway.
+// under a prefix such as /uci_hub.
 func WithPath(addr, path string) string {
 	if !strings.Contains(addr, "://") {
 		addr = "ws://" + addr

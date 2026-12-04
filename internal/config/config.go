@@ -213,10 +213,10 @@ func defaultConfigPath(name string) (string, error) {
 	return filepath.Join(dir, "uci_hub", name), nil
 }
 
-// DefaultShellConfigPath is where `uci_shell init` writes shell.toml.
+// DefaultShellConfigPath is where `uci_cli init` writes shell.toml.
 func DefaultShellConfigPath() (string, error) { return defaultConfigPath("shell.toml") }
 
-// DefaultGatewayConfigPath is where `uci_gateway init` writes gateway.toml.
+// DefaultGatewayConfigPath is where `uci_hub init` writes gateway.toml.
 func DefaultGatewayConfigPath() (string, error) { return defaultConfigPath("gateway.toml") }
 
 // ResolveShellConfig picks which config file LoadShell should read:

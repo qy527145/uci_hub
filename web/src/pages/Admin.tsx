@@ -35,7 +35,7 @@ function Providers() {
   return (
     <Card
       title="拨入算力节点"
-      subtitle="算力端用 uci_shell --mode server 拨上来；停用只拒绝新会话"
+      subtitle="算力端用 uci_cli --mode server 拨上来；停用只拒绝新会话"
       actions={error ? <span style={{ color: 'var(--clay)', fontSize: '0.74rem' }}>{error}</span> : undefined}
     >
       <Table headers={['节点', '会话上限', '已用', '待命链接', '状态', '操作']}>
@@ -65,7 +65,7 @@ function Providers() {
         ) : (
           <EmptyRow
             colSpan={6}
-            text="还没有算力端接入。在目标机器上运行：uci_shell --addr ws://… --mode server --engine-path ENGINE"
+            text="还没有算力端接入。在目标机器上运行：uci_cli --addr ws://… --mode server --engine-path ENGINE"
           />
         )}
       </Table>

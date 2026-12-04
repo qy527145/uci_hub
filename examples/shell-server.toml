@@ -1,4 +1,4 @@
-# uci_shell as a compute endpoint.
+# uci_cli as a compute endpoint.
 #
 # mode = "server": stdio-uci plug into the local engine, ws-ucinet socket
 # toward the gateway. Each slot becomes one engine session on demand.

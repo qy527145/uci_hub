@@ -5,16 +5,16 @@
 ### 1.1 单机（网关自带引擎）
 
 ```
-棋类界面 ──stdio──> uci_shell(client) ──ws──> uci_gateway ──stdio──> 皮卡鱼
+棋类界面 ──stdio──> uci_cli(client) ──ws──> uci_hub ──stdio──> 皮卡鱼
 ```
 
 ### 1.2 网关 + 算力端（最常见）
 
 ```
-棋类界面 ──stdio──> uci_shell(client) ──ws──┐
-                                            ├─> uci_gateway（公网/局域网，唯一被访问的机器）
-算力机 A ── ws ── uci_shell(server) ────────┤      └─ 可选：本地引擎
-算力机 B ── ws ── uci_shell(server) ────────┘
+棋类界面 ──stdio──> uci_cli(client) ──ws──┐
+                                            ├─> uci_hub（公网/局域网，唯一被访问的机器）
+算力机 A ── ws ── uci_cli(server) ────────┤      └─ 可选：本地引擎
+算力机 B ── ws ── uci_cli(server) ────────┘
 ```
 
 客户端和算力端都**拨向**网关，网关不回拨；两台机器都可以在 NAT 后面。
@@ -22,7 +22,7 @@
 ### 1.3 级联
 
 ```
-GW_B（另一台网关）--engine-path /usr/local/bin/uci_shell --engine-arg --addr --engine-arg ws://GW_A/uci_net ...
+GW_B（另一台网关）--engine-path /usr/local/bin/uci_cli --engine-arg --addr --engine-arg ws://GW_A/uci_net ...
 ```
 
 GW_B 把"一个 client shell"当成普通引擎拉起；对 GW_A 来说 GW_B 只是普通客户端。不需要额外配置。
@@ -33,7 +33,7 @@ GW_B 把"一个 client shell"当成普通引擎拉起；对 GW_A 来说 GW_B 只
 
 ```sh
 ADMIN_TOKEN='换成你自己的令牌' \
-uci_gateway --host 0.0.0.0 --port 11717 --engine-path /usr/local/bin/pikafish
+uci_hub --host 0.0.0.0 --port 11717 --engine-path /usr/local/bin/pikafish
 ```
 
 - 一个端口同时提供：控制台 `http://HOST:11717/`、管理 API `/api/*`、WS 端点 `/uci_net`。
@@ -47,9 +47,9 @@ uci_gateway --host 0.0.0.0 --port 11717 --engine-path /usr/local/bin/pikafish
 
 ```sh
 ADMIN_TOKEN='换成你自己的令牌' \
-uci_gateway init --host 0.0.0.0 --port 11717 --engine-path /usr/local/bin/pikafish
-uci_gateway
-uci_gateway config        # 打印生效配置
+uci_hub init --host 0.0.0.0 --port 11717 --engine-path /usr/local/bin/pikafish
+uci_hub
+uci_hub config        # 打印生效配置
 ```
 
 `gateway.toml`（init 生成，可手改）：
@@ -91,9 +91,9 @@ server {
     ssl_certificate     /etc/nginx/ssl/server.crt;
     ssl_certificate_key /etc/nginx/ssl/server.key;
 
-    location = /uci_gateway { return 302 /uci_gateway/; }
+    location = /uci_hub { return 302 /uci_hub/; }
 
-    location ^~ /uci_gateway/ {
+    location ^~ /uci_hub/ {
         proxy_pass http://192.168.145.125:11717/;
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
@@ -108,7 +108,7 @@ server {
 - 控制台按地址栏自己拼 `ws(s)://host<前缀>/uci_net`，不依赖后端知道外部协议；
   网关在反代后面看不到真实 scheme、host 和前缀，所以 `/api/guide` 只返回事实字段，不拼 URL。
 - shell 连自签证书的网关：加 `--insecure`，或 `--ca-file 证书.pem`（会并入系统信任池）。
-  `uci_shell init` 同样接受这两个参数，写进 `shell.toml`（`insecure = true` / `ca_file = "..."`）。
+  `uci_cli init` 同样接受这两个参数，写进 `shell.toml`（`insecure = true` / `ca_file = "..."`）。
 - 公开证书（Let's Encrypt 等）不需要任何额外参数，shell 默认用系统信任池校验。
 
 ---
@@ -116,7 +116,7 @@ server {
 ## 3. 客户端
 
 ```sh
-uci_shell --addr ws://192.168.145.125:11717/uci_net --mode client
+uci_cli --addr ws://192.168.145.125:11717/uci_net --mode client
 ```
 
 把它填进棋类 GUI 的"引擎路径"即可。`--mode client` 是默认值，可以省略。
@@ -124,14 +124,14 @@ uci_shell --addr ws://192.168.145.125:11717/uci_net --mode client
 GUI 通常不能传参数，所以：
 
 ```sh
-uci_shell init --addr ws://192.168.145.125:11717/uci_net --mode client [--token TOKEN]
-uci_shell      # 读二进制同级的 shell.toml
+uci_cli init --addr ws://192.168.145.125:11717/uci_net --mode client [--token TOKEN]
+uci_cli      # 读二进制同级的 shell.toml
 ```
 
 管道驱动（调试用）：
 
 ```sh
-printf 'uci\nisready\ngo depth 20\nquit\n' | uci_shell --addr 127.0.0.1:11717
+printf 'uci\nisready\ngo depth 20\nquit\n' | uci_cli --addr 127.0.0.1:11717
 ```
 
 `quit` 在管道/重定向输入下会先排空在途搜索再退出；交互终端下立即退出。
@@ -141,7 +141,7 @@ printf 'uci\nisready\ngo depth 20\nquit\n' | uci_shell --addr 127.0.0.1:11717
 ## 4. 算力端
 
 ```sh
-uci_shell --addr ws://192.168.145.125:11717/uci_net --mode server \
+uci_cli --addr ws://192.168.145.125:11717/uci_net --mode server \
           --engine-path /usr/local/bin/pikafish --max-sessions 4
 ```
 
@@ -153,9 +153,9 @@ uci_shell --addr ws://192.168.145.125:11717/uci_net --mode server \
 无参启动：
 
 ```sh
-uci_shell init --addr ws://192.168.145.125:11717/uci_net --mode server \
+uci_cli init --addr ws://192.168.145.125:11717/uci_net --mode server \
                --engine-path /usr/local/bin/pikafish --max-sessions 4
-uci_shell
+uci_cli
 ```
 
 `shell.toml`：
@@ -192,7 +192,7 @@ Hash = "512"
 WS 与 HTTP 共用一个端口，反代只需放行 `/`、`/api/`、`/uci_net`：
 
 ```nginx
-location /uci_gateway/ {
+location /uci_hub/ {
     proxy_pass http://127.0.0.1:11717/;
     proxy_http_version 1.1;
     proxy_set_header Upgrade $http_upgrade;
@@ -204,7 +204,7 @@ location /uci_gateway/ {
 控制台的接入引导按浏览器地址生成 WS URL，前缀和 `wss://` 都会保留。客户端也可以直接写完整地址：
 
 ```sh
-uci_shell --addr wss://example.com/uci_gateway/uci_net --token TOKEN
+uci_cli --addr wss://example.com/uci_hub/uci_net --token TOKEN
 ```
 
 ---
@@ -215,11 +215,11 @@ uci_shell --addr wss://example.com/uci_gateway/uci_net --token TOKEN
 
 ```ini
 [Unit]
-Description=uci_gateway
+Description=uci_hub
 After=network-online.target
 
 [Service]
-ExecStart=/usr/local/bin/uci_gateway
+ExecStart=/usr/local/bin/uci_hub
 Restart=always
 RestartSec=2
 User=uci
@@ -232,11 +232,11 @@ WantedBy=multi-user.target
 
 ```ini
 [Unit]
-Description=uci_shell compute
+Description=uci_cli compute
 After=network-online.target
 
 [Service]
-ExecStart=/usr/local/bin/uci_shell --addr ws://GW:11717/uci_net --mode server \
+ExecStart=/usr/local/bin/uci_cli --addr ws://GW:11717/uci_net --mode server \
           --engine-path /opt/engine/pikafish --max-sessions 4
 Restart=always
 RestartSec=2

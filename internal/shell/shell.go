@@ -97,15 +97,8 @@ func (c *Config) Validate() error {
 		if c.Engine.Path == "" {
 			return errors.New("shell: --mode server requires an engine path")
 		}
-		info, err := os.Stat(c.Engine.Path)
-		if err != nil {
+		if err := engine.CheckPath(c.Engine.Path); err != nil {
 			return fmt.Errorf("shell: engine path %q: %w", c.Engine.Path, err)
-		}
-		if info.IsDir() {
-			return fmt.Errorf("shell: engine path %q is a directory", c.Engine.Path)
-		}
-		if info.Mode().Perm()&0o111 == 0 {
-			return fmt.Errorf("shell: engine path %q is not executable", c.Engine.Path)
 		}
 	default:
 		return fmt.Errorf("shell: unknown mode %q (want client or server)", c.Mode)
