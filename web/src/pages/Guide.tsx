@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { api } from '../api'
 import { appPath, rebaseWS } from '../base'
 import { Button, Card, Segmented } from '../ui'
-import type { DownloadInfo, Guide as GuideInfo } from '../types'
+import type { Guide as GuideInfo } from '../types'
 
 const platforms = [
   { id: 'linux', label: 'Linux', os: 'linux' },
@@ -88,7 +88,7 @@ async function copyText(text: string): Promise<boolean> {
   }
 }
 
-function CopyButton({ text, label }: { text: string; label?: string }) {
+function CopyButton({ text }: { text: string }) {
   const [state, setState] = useState<'idle' | 'ok' | 'fail'>('idle')
   const copy = () => {
     copyText(text).then((ok) => {
@@ -98,7 +98,7 @@ function CopyButton({ text, label }: { text: string; label?: string }) {
   }
   return (
     <Button onClick={copy} style={{ padding: '5px 11px', fontSize: '0.74rem' }}>
-      <span aria-live="polite">{state === 'ok' ? '已复制' : state === 'fail' ? '复制失败' : label ?? '复制'}</span>
+      <span aria-live="polite">{state === 'ok' ? '已复制' : state === 'fail' ? '复制失败' : '复制'}</span>
     </Button>
   )
 }
@@ -150,12 +150,35 @@ function Command({ step, label, text, tone }: { step?: string; label: string; te
   )
 }
 
+/** Download + run as one copyable block. Kept explicit per platform so the
+ *  Windows variant does not stretch the card with one very long line. */
+function buildCommands(url: string, platform: Platform, ws: string, token: string) {
+  const win = platform === 'windows'
+  const fetch = win ? `curl.exe -fLo uci_shell.exe ${url}` : `curl -fLo uci_shell ${url}`
+  const run = win ? '.\\uci_shell.exe' : './uci_shell'
+  const posix = (tail: string[], fold = false) =>
+    `${fetch} \\\n  && chmod +x uci_shell \\\n  && ${run} ${tail[0]}${fold ? ' \\\n' + tail.slice(1).map((a) => `       ${a}`).join(' \\\n') : ' ' + tail.slice(1).join(' ')}`
+  if (win) {
+    return {
+      client: `${fetch}\n${run} --addr ${ws}${token}`,
+      clientInit: `${fetch}\n${run} init --addr ${ws}${token}`,
+      compute: `${fetch}\n${run} --addr ${ws} \`\n    --mode server \`\n    --engine-path ENGINE_PATH${token ? ` \`\n    ${token}` : ''}`,
+      computeInit: `${fetch}\n${run} init --addr ${ws} \`\n    --mode server \`\n    --engine-path ENGINE_PATH${token ? ` \`\n    ${token}` : ''}`,
+    }
+  }
+  return {
+    client: posix(['--addr', ws], false) + token,
+    clientInit: posix(['init', '--addr', ws], false) + token,
+    compute: posix(['--addr', ws, '--mode', 'server', '--engine-path', 'ENGINE_PATH'], true) + token,
+    computeInit: posix(['init', '--addr', ws, '--mode', 'server', '--engine-path', 'ENGINE_PATH'], true) + token,
+  }
+}
+
 export default function Guide() {
   const [info, setInfo] = useState<GuideInfo | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [host, setHost] = useState<{ os: Platform | null; arch: string } | null>(null)
   const [platform, setPlatform] = useState<Platform>(guessPlatform)
-  const [copiedName, setCopiedName] = useState<string | null>(null)
 
   useEffect(() => {
     detectHost().then(setHost)
@@ -182,41 +205,23 @@ export default function Guide() {
   }, [downloads, platform, host])
 
   const url = picked ? `${location.origin}${appPath(`/downloads/${picked.name}`)}` : ''
-
-  const fetchPart = picked
-    ? platform === 'windows'
-      ? `curl.exe -fLo uci_shell.exe ${url}`
-      : `curl -fLo uci_shell ${url} \\\n  && chmod +x uci_shell`
-    : ''
-  const runPart = platform === 'windows' ? '.\\uci_shell.exe' : './uci_shell'
-  const join = platform === 'windows' ? ' ; ' : ' \\\n  && '
-
-  const clientCmd = picked ? `${fetchPart}${join}${runPart} --addr ${ws}${token}` : ''
-  const clientInit = picked ? `${fetchPart}${join}${runPart} init --addr ${ws}${token}` : ''
-  const computeCmd = picked
-    ? `${fetchPart}${join}${runPart} --addr ${ws} \\\n       --mode server \\\n       --engine-path ENGINE_PATH${token}`
-    : ''
-  const computeInit = picked
-    ? `${fetchPart}${join}${runPart} init --addr ${ws} \\\n       --mode server \\\n       --engine-path ENGINE_PATH${token}`
-    : ''
-
+  const detected = host?.os === platform
   const hostText = host?.os
     ? `${platformLabel(host.os)} · ${archLabel(host.os, host.arch)}`
-    : '未能识别当前系统'
-  const selectedIsDetected = !!picked && host?.os === picked.os && host?.arch === picked.arch
+    : '未能识别当前系统，请手动选择'
 
-  const copyLink = (d: DownloadInfo) => {
-    copyText(`${location.origin}${appPath(`/downloads/${d.name}`)}`).then((ok) => {
-      setCopiedName(ok ? d.name : null)
-      setTimeout(() => setCopiedName(null), 1500)
-    })
-  }
+  const cmds = picked ? buildCommands(url, platform, ws, token) : null
+  const clientCmd = cmds?.client ?? ''
+  const clientInit = cmds?.clientInit ?? ''
+  const computeCmd = cmds?.compute ?? ''
+  const computeInit = cmds?.computeInit ?? ''
+  const runOnly = platform === 'windows' ? '.\\uci_shell.exe' : './uci_shell'
 
   return (
     <div style={{ display: 'grid', gap: 18 }}>
       <Card
         title="下载 shell"
-        subtitle="同一个二进制既是客户端也是算力端，按运行它的系统选一份"
+        subtitle="同一个二进制既是客户端也是算力端"
         actions={
           available.length ? (
             <Segmented
@@ -228,129 +233,50 @@ export default function Guide() {
         }
       >
         {downloads.length ? (
-          <>
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'flex-end',
-                justifyContent: 'space-between',
-                gap: 20,
-                flexWrap: 'wrap',
-                paddingBottom: 18,
-                borderBottom: '1px solid var(--line)',
-              }}
-            >
-              <div>
-                <div
-                  style={{
-                    fontSize: '0.68rem',
-                    letterSpacing: '0.1em',
-                    textTransform: 'uppercase',
-                    color: 'var(--slate)',
-                    marginBottom: 6,
-                  }}
-                >
-                  当前系统
-                </div>
-                <div style={{ fontFamily: 'var(--serif)', fontSize: '1.32rem', fontWeight: 600 }}>{hostText}</div>
-                <div style={{ fontSize: '0.78rem', color: 'var(--slate)', marginTop: 4 }}>
-                  {picked ? (
-                    <>
-                      {selectedIsDetected ? '已为你选中' : '当前选择'} <code style={{ fontFamily: 'var(--mono)' }}>{picked.name}</code>
-                      {' · '}
-                      {sizeText(picked.size)}
-                    </>
-                  ) : (
-                    '这个系统暂时没有对应的构建，可以切换到其他平台看看'
-                  )}
-                </div>
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 20,
+              flexWrap: 'wrap',
+              minHeight: 62,
+            }}
+          >
+            <div>
+              <div style={{ fontSize: '0.8rem', color: 'var(--ivory-dim)' }}>
+                {detected ? '已自动检测到' : '当前选择'} {hostText}
               </div>
-              {picked && (
-                <a
-                  href={appPath(`/downloads/${picked.name}`)}
-                  download
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 8,
-                    padding: '9px 18px',
-                    borderRadius: 'var(--r-md)',
-                    background: 'var(--brass)',
-                    color: '#1a1408',
-                    fontSize: '0.84rem',
-                    fontWeight: 600,
-                  }}
-                >
-                  下载 {platformLabel(picked.os)} 版
-                </a>
-              )}
+              <div style={{ fontSize: '0.76rem', color: 'var(--slate)', marginTop: 3 }}>
+                {picked ? (
+                  <>
+                    {picked.name} · {sizeText(picked.size)}
+                  </>
+                ) : (
+                  '这个系统暂时没有对应的构建，切换其他平台看看'
+                )}
+              </div>
             </div>
-
-            <div style={{ marginTop: 14 }}>
-              {downloads.map((d) => {
-                const active = d.os === platform
-                return (
-                  <div
-                    key={d.name}
-                    onClick={() => setPlatform(d.os as Platform)}
-                    style={{
-                      cursor: 'pointer',
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 14,
-                      padding: '9px 10px',
-                      borderRadius: 'var(--r-md)',
-                      background: active ? 'var(--brass-soft)' : 'transparent',
-                    }}
-                  >
-                    <span
-                      style={{
-                        fontFamily: 'var(--mono)',
-                        fontSize: '0.8rem',
-                        color: active ? 'var(--brass-hi)' : 'var(--ivory-dim)',
-                        flex: 1,
-                        minWidth: 0,
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
-                      }}
-                    >
-                      {d.name}
-                    </span>
-                    <span style={{ fontSize: '0.76rem', color: 'var(--slate)', whiteSpace: 'nowrap' }}>
-                      {platformLabel(d.os)} · {archLabel(d.os, d.arch)}
-                    </span>
-                    <span style={{ fontSize: '0.76rem', color: 'var(--slate-dim)', whiteSpace: 'nowrap', width: 64, textAlign: 'right' }}>
-                      {sizeText(d.size)}
-                    </span>
-                    <a
-                      href={appPath(`/downloads/${d.name}`)}
-                      download
-                      onClick={(e) => e.stopPropagation()}
-                      style={{ fontSize: '0.76rem', whiteSpace: 'nowrap' }}
-                    >
-                      下载
-                    </a>
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        copyLink(d)
-                      }}
-                      style={{
-                        background: 'transparent',
-                        border: 'none',
-                        color: 'var(--slate)',
-                        fontSize: '0.76rem',
-                        whiteSpace: 'nowrap',
-                      }}
-                    >
-                      {copiedName === d.name ? '已复制' : '复制链接'}
-                    </button>
-                  </div>
-                )
-              })}
-            </div>
-          </>
+            {picked && (
+              <a
+                href={appPath(`/downloads/${picked.name}`)}
+                download
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  padding: '9px 20px',
+                  borderRadius: 'var(--r-md)',
+                  background: 'var(--brass)',
+                  color: '#1a1408',
+                  fontSize: '0.84rem',
+                  fontWeight: 600,
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                下载 uci_shell
+              </a>
+            )}
+          </div>
         ) : (
           <p style={{ fontSize: '0.8rem', color: 'var(--slate)' }}>
             网关的 downloads 目录里还没有 shell 二进制。把 <code style={{ fontFamily: 'var(--mono)' }}>uci_shell-linux-amd64</code>{' '}
@@ -363,10 +289,10 @@ export default function Guide() {
         {clientCmd ? (
           <>
             <Command step="1" label="下载并启动" text={clientCmd} tone="brass" />
-            <Command step="2" label="GUI 不能传参数时：只写 init 配置，之后在 GUI 里直接选它" text={clientInit} />
+            <Command step="2" label="GUI 不能传参数时：下载并写入 init 配置" text={clientInit} />
             <p style={{ fontSize: '0.74rem', color: 'var(--slate)', marginTop: 12 }}>
-              init 把地址和令牌写入二进制同级的 <code style={{ fontFamily: 'var(--mono)' }}>shell.toml</code>，启动时自动读取。
-              已经下载好时，第二步之后直接运行 <code style={{ fontFamily: 'var(--mono)' }}>{runPart} --addr {ws}</code> 即可。
+              init 把地址和令牌写入二进制同级的 <code style={{ fontFamily: 'var(--mono)' }}>shell.toml</code>，之后在 GUI 里直接选择它即可。
+              已经下载好时，运行 <code style={{ fontFamily: 'var(--mono)' }}>{runOnly} --addr {ws}</code>。
             </p>
           </>
         ) : (
@@ -378,7 +304,7 @@ export default function Guide() {
         {computeCmd ? (
           <>
             <Command step="1" label="下载并启动" text={computeCmd} tone="brass" />
-            <Command step="2" label="写入 init 配置，之后不带参数启动也会用它" text={computeInit} />
+            <Command step="2" label="下载并写入 init 配置" text={computeInit} />
             <p style={{ fontSize: '0.74rem', color: 'var(--slate)', marginTop: 12 }}>
               把 <code style={{ fontFamily: 'var(--mono)' }}>ENGINE_PATH</code> 换成这台机器上的 UCI 引擎。
               一个 <code style={{ fontFamily: 'var(--mono)' }}>--slots</code> 链接对应一个并发会话；引擎在网关第一次发命令时才拉起。
