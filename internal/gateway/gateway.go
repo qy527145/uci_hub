@@ -30,9 +30,13 @@ type Config struct {
 	// Listen is the single port carrying the console, the admin API and the
 	// ws-ucinet endpoint.
 	Listen string
-	// Token, when set, is required from every ws-ucinet peer and every admin
-	// request.
+	// Token, when set, is required from every ws-ucinet peer and for the
+	// console itself.
 	Token string
+	// AdminToken, when set, guards the admin surface (engine list, provider
+	// switches). Empty falls back to Token, so a protected console is never
+	// weaker than its admin page.
+	AdminToken string
 	// Engines are the local UCI engines. Empty means this Gateway has no local
 	// compute of its own and relies on inbound provider slots.
 	Engines []EngineConfig

@@ -1,7 +1,5 @@
-import { useEffect, useState } from 'react'
-import { api } from '../api'
 import { Badge, CapacityGrid, Card, Dot, EmptyRow, Stat, Table, Td } from '../ui'
-import type { EngineConfig, SourceStatus, Status } from '../types'
+import type { SourceStatus, Status } from '../types'
 
 function uptime(secs: number): string {
   const h = Math.floor(secs / 3600)
@@ -18,39 +16,6 @@ function sourceKind(s: SourceStatus) {
 }
 
 export default function Overview({ status }: { status: Status | null }) {
-  const [busy, setBusy] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const [engines, setEngines] = useState<EngineConfig[]>([])
-
-  useEffect(() => {
-    const load = () =>
-      api.engines
-        .list()
-        .then(setEngines)
-        .catch(() => {})
-    load()
-    const t = setInterval(load, 4000)
-    return () => clearInterval(t)
-  }, [])
-
-  const toggle = (s: SourceStatus) => {
-    setBusy(s.id)
-    setError(null)
-    if (s.kind === 'engine') {
-      const next = engines.map((e) => (e.id === s.id ? { ...e, disabled: s.enabled } : e))
-      api.engines
-        .set(next)
-        .then(setEngines)
-        .catch((e: unknown) => setError(String(e)))
-        .finally(() => setBusy(null))
-      return
-    }
-    api.providers
-      .setDisabled(s.id, s.enabled)
-      .catch((e: unknown) => setError(String(e)))
-      .finally(() => setBusy(null))
-  }
-
   const s = status
   const available = s?.sources.filter((x) => x.available).length ?? 0
   const seats = s?.sources.reduce((n, x) => n + (x.capacity || 0), 0) ?? 0
@@ -70,10 +35,9 @@ export default function Overview({ status }: { status: Status | null }) {
 
       <Card
         title="算力来源"
-        subtitle="本地引擎与拨入的算力端，只有启用的参与调度，按会话粒度分配"
-        actions={error ? <span style={{ color: 'var(--clay)', fontSize: '0.74rem' }}>{error}</span> : undefined}
+        subtitle="本地引擎与拨入的算力端，只有启用的参与调度；开关在管理后台"
       >
-        <Table headers={['来源', '类型', '席位', '已用', '待命链接', '状态', '操作']}>
+        <Table headers={['来源', '类型', '席位', '已用', '待命链接', '状态']}>
           {s?.sources.length ? (
             s.sources.map((src) => (
               <tr key={`${src.kind}:${src.id}`}>
@@ -90,26 +54,10 @@ export default function Overview({ status }: { status: Status | null }) {
                     {src.available ? '可接单' : src.enabled ? '满载/等待' : '已停用'}
                   </span>
                 </Td>
-                <Td>
-                  <button
-                    onClick={() => toggle(src)}
-                    disabled={busy === src.id}
-                    style={{
-                      background: 'transparent',
-                      border: '1px solid var(--line-mid)',
-                      borderRadius: 'var(--r-sm)',
-                      padding: '3px 9px',
-                      fontSize: '0.72rem',
-                      color: src.enabled ? 'var(--clay)' : 'var(--baize)',
-                    }}
-                  >
-                    {src.enabled ? '停用' : '启用'}
-                  </button>
-                </Td>
               </tr>
             ))
           ) : (
-            <EmptyRow colSpan={7} text="还没有算力。启动一个算力端：uci_shell --addr ... --mode server --engine-path ENGINE" />
+            <EmptyRow colSpan={6} text="还没有算力。启动一个算力端：uci_shell --addr ... --mode server --engine-path ENGINE" />
           )}
         </Table>
       </Card>

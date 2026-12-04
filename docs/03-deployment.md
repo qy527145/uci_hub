@@ -32,6 +32,7 @@ GW_B 把"一个 client shell"当成普通引擎拉起；对 GW_A 来说 GW_B 只
 ## 2. 服务端
 
 ```sh
+ADMIN_TOKEN='换成你自己的令牌' \
 uci_gateway --host 0.0.0.0 --port 11717 --engine-path /usr/local/bin/pikafish
 ```
 
@@ -39,11 +40,13 @@ uci_gateway --host 0.0.0.0 --port 11717 --engine-path /usr/local/bin/pikafish
 - `--engine-path` 可重复，配几个就是几个本地引擎；一个都不配就是纯调度，只靠算力端供能。
 - `--engine-max N`：本地引擎的并发会话上限，默认 4（每个会话一个引擎进程），对所有 `--engine-path` 生效。
 - `--state PATH`：算力端启停选择的持久化位置。引擎列表本身写回配置文件。
-- 后台「本地引擎」页可以随时增删引擎、改路径/选项、启用/停用；只有启用的引擎参与调度，正在跑的会话不受影响。
+- 管理后台「本地引擎」页可以随时增删引擎、改路径/选项、启用/停用；只有启用的引擎参与调度，正在跑的会话不受影响。
+- `ADMIN_TOKEN`（或 `--admin-token`）：管理后台的管理令牌。设置了之后，`/api/engines`、`/api/providers` 和背后的页面都要带令牌；概览、接入引导、下载仍然公开。不设则管理页不设防。
 
 写配置、之后无参启动：
 
 ```sh
+ADMIN_TOKEN='换成你自己的令牌' \
 uci_gateway init --host 0.0.0.0 --port 11717 --engine-path /usr/local/bin/pikafish
 uci_gateway
 uci_gateway config        # 打印生效配置

@@ -54,8 +54,8 @@ usage:
   uci_gateway version
 
 One port carries three things:
-  /            web console
-  /api/*       admin API
+  /            web console (overview + onboarding)
+  /api/*       status/guide are public; engines/providers need the admin token
   /uci_net     ws-ucinet endpoint
 
 Every connection declares its port in HELLO:
@@ -67,6 +67,10 @@ The gateway never dials anybody. To add compute, run on the compute machine:
 
 With --engine-path set, this gateway also serves its own engine, --engine-max
 sessions at a time (default 4).
+
+The console's admin surface (engine list, compute switches) is opened from the
+sidebar. Set ADMIN_TOKEN (env or --admin-token) to require a token there;
+without it the admin page is open to anyone who can reach the console.
 
 Without flags the gateway reads gateway.toml beside the binary (write it with
 'uci_gateway init').
@@ -83,7 +87,8 @@ func run(args []string, log *slog.Logger) {
 	enginePaths := stringSliceFlag(fs, "engine-path", "local UCI engine binary; repeatable")
 	engineArgs := stringSliceFlag(fs, "engine-arg", "argument for the --engine-path engines (repeatable)")
 	engineMax := fs.Int("engine-max", 0, "max concurrent sessions per flagged engine (0 = default 4)")
-	token := fs.String("token", "", "shared token for ws-ucinet peers and the admin API")
+	token := fs.String("token", "", "shared token for ws-ucinet peers and the console")
+	adminToken := fs.String("admin-token", "", "token required by the admin surface (default: $ADMIN_TOKEN)")
 	_ = fs.Parse(args)
 
 	path := config.ResolveGatewayConfig(*configPath)
@@ -107,6 +112,12 @@ func run(args []string, log *slog.Logger) {
 	}
 	if *token != "" {
 		cfg.Token = *token
+	}
+	if *adminToken != "" {
+		cfg.AdminToken = *adminToken
+	}
+	if cfg.AdminToken == "" {
+		cfg.AdminToken = os.Getenv("ADMIN_TOKEN")
 	}
 	statePath := *state
 	if statePath == "" {
@@ -146,7 +157,8 @@ func runInit(args []string) {
 	enginePaths := stringSliceFlag(fs, "engine-path", "local UCI engine binary; repeatable")
 	engineArgs := stringSliceFlag(fs, "engine-arg", "argument for the --engine-path engines (repeatable)")
 	engineMax := fs.Int("engine-max", 0, "max concurrent sessions per engine")
-	token := fs.String("token", "", "shared token for ws-ucinet peers and the admin API")
+	token := fs.String("token", "", "shared token for ws-ucinet peers and the console")
+	adminToken := fs.String("admin-token", "", "token required by the admin surface (default: $ADMIN_TOKEN)")
 	_ = fs.Parse(args)
 
 	path := *configPath
@@ -180,6 +192,9 @@ func runInit(args []string) {
 	if *token != "" {
 		cfg.Token = *token
 	}
+	if *adminToken != "" {
+		cfg.AdminToken = *adminToken
+	}
 	if err := cfg.Validate(); err != nil {
 		fmt.Fprintln(os.Stderr, "uci_gateway init:", err)
 		os.Exit(2)
@@ -199,6 +214,9 @@ func runInit(args []string) {
 	}
 	if cfg.Token != "" {
 		fmt.Println("  token = <set>")
+	}
+	if cfg.AdminToken != "" {
+		fmt.Println("  admin_token = <set>")
 	}
 	fmt.Printf("  state = %s\n", config.DefaultStatePath(path))
 	fmt.Println("launch the gateway with no arguments to use it.")
@@ -227,6 +245,7 @@ func runConfig(args []string) {
 	}
 	fmt.Printf("listen = %s\n", cfg.Listen)
 	fmt.Printf("token = %s\n", redact(cfg.Token))
+	fmt.Printf("admin_token = %s\n", redact(cfg.AdminToken))
 	fmt.Printf("state = %s\n", config.DefaultStatePath(path))
 	if len(cfg.Engines) == 0 {
 		fmt.Println("engines = (none)")

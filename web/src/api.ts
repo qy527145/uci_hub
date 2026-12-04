@@ -2,6 +2,32 @@ import { appPath } from './base'
 import type { EngineConfig, Guide, Status } from './types'
 
 const token = new URLSearchParams(location.search).get('token') ?? ''
+const ADMIN_KEY = 'uci_hub_admin_token'
+
+/** The admin token lives in localStorage; it is only ever sent as a header. */
+export function adminToken(): string {
+  try {
+    return localStorage.getItem(ADMIN_KEY) ?? ''
+  } catch {
+    return ''
+  }
+}
+
+export function setAdminToken(value: string) {
+  try {
+    localStorage.setItem(ADMIN_KEY, value)
+  } catch {
+    // Private mode: the token then lasts for this page only.
+  }
+}
+
+export function clearAdminToken() {
+  try {
+    localStorage.removeItem(ADMIN_KEY)
+  } catch {
+    // ignore
+  }
+}
 
 function url(path: string): string {
   const full = appPath(path)
@@ -23,6 +49,7 @@ async function request<T>(path: string, init?: RequestInit, signal?: AbortSignal
       headers: {
         ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(adminToken() ? { 'X-Admin-Token': adminToken() } : {}),
         ...init?.headers,
       },
     })
@@ -52,4 +79,9 @@ export const api = {
       }),
   },
   guide: (signal?: AbortSignal) => request<Guide>('/api/guide', undefined, signal),
+  admin: {
+    // Verifies a candidate token without storing it first.
+    check: (candidate: string) =>
+      request<EngineConfig[]>('/api/engines', { headers: { 'X-Admin-Token': candidate } }),
+  },
 }

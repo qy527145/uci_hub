@@ -422,3 +422,60 @@ func putEngines(t *testing.T, addr, body string) {
 		t.Fatalf("PUT engines = %d: %s", resp.StatusCode, data)
 	}
 }
+
+func TestAdminTokenGuardsAdminSurface(t *testing.T) {
+	cfg := gateway.DefaultConfig()
+	cfg.AdminToken = "s3cret"
+	addr, stop := testutil.StartGateway(t, cfg)
+	defer stop()
+
+	// Public views stay open.
+	if code := getStatus(t, "http://"+addr+"/api/status", ""); code != http.StatusOK {
+		t.Fatalf("status without token = %d, want 200", code)
+	}
+	if code := getStatus(t, "http://"+addr+"/api/guide", ""); code != http.StatusOK {
+		t.Fatalf("guide without token = %d, want 200", code)
+	}
+
+	// The admin surface does not.
+	if code := getStatus(t, "http://"+addr+"/api/engines", ""); code != http.StatusUnauthorized {
+		t.Fatalf("engines without token = %d, want 401", code)
+	}
+	if code := getStatus(t, "http://"+addr+"/api/engines", "wrong"); code != http.StatusUnauthorized {
+		t.Fatalf("engines with wrong token = %d, want 401", code)
+	}
+	if code := getStatus(t, "http://"+addr+"/api/engines", "s3cret"); code != http.StatusOK {
+		t.Fatalf("engines with token = %d, want 200", code)
+	}
+
+	// The console learns it must ask for a token.
+	resp, err := http.Get("http://" + addr + "/api/guide")
+	if err != nil {
+		t.Fatalf("GET guide: %v", err)
+	}
+	defer resp.Body.Close()
+	var guide map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&guide); err != nil {
+		t.Fatalf("decode guide: %v", err)
+	}
+	if guide["admin"] != true {
+		t.Fatalf("guide admin = %v, want true", guide["admin"])
+	}
+}
+
+func getStatus(t *testing.T, url, token string) int {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	if token != "" {
+		req.Header.Set("X-Admin-Token", token)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET %s: %v", url, err)
+	}
+	defer resp.Body.Close()
+	return resp.StatusCode
+}

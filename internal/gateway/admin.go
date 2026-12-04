@@ -21,9 +21,17 @@ func (g *Server) registerAdminRoutes(mux *http.ServeMux) {
 			h(rw, r)
 		}
 	}
+	wrapAdmin := func(h http.HandlerFunc) http.HandlerFunc {
+		return func(rw http.ResponseWriter, r *http.Request) {
+			if !g.checkWebAuth(rw, r) || !g.checkAdmin(rw, r) {
+				return
+			}
+			h(rw, r)
+		}
+	}
 	mux.HandleFunc("/api/status", wrap(g.apiStatus))
-	mux.HandleFunc("/api/engines", wrap(g.apiEngines))
-	mux.HandleFunc("/api/providers", wrap(g.apiProviders))
+	mux.HandleFunc("/api/engines", wrapAdmin(g.apiEngines))
+	mux.HandleFunc("/api/providers", wrapAdmin(g.apiProviders))
 	mux.HandleFunc("/api/guide", wrap(g.apiGuide))
 }
 
@@ -103,6 +111,7 @@ func (g *Server) apiGuide(rw http.ResponseWriter, r *http.Request) {
 		"auth":      g.cfg.Token != "",
 		"version":   protocol.Version,
 		"engines":   len(g.Engines()),
+		"admin":     g.AdminProtected(),
 		"downloads": listDownloads(),
 		// Client shell: stdio-uci socket for the GUI, ws-ucinet plug toward us.
 		"client_cmd":  "./uci_shell --addr " + wsURL + token,

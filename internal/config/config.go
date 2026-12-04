@@ -49,9 +49,10 @@ type gatewayEngineFile struct {
 }
 
 type gatewayFile struct {
-	Listen  string              `toml:"listen"`
-	Token   string              `toml:"token"`
-	Engines []gatewayEngineFile `toml:"engines"`
+	Listen     string              `toml:"listen"`
+	Token      string              `toml:"token"`
+	AdminToken string              `toml:"admin_token,omitempty"`
+	Engines    []gatewayEngineFile `toml:"engines"`
 }
 
 // envMapToEntries flattens a TOML table into sorted KEY=VALUE entries.
@@ -147,6 +148,7 @@ func LoadGateway(path string) (gateway.Config, error) {
 		cfg.Listen = f.Listen
 	}
 	cfg.Token = f.Token
+	cfg.AdminToken = f.AdminToken
 	cfg.Engines = make([]gateway.EngineConfig, 0, len(f.Engines))
 	for _, e := range f.Engines {
 		cfg.Engines = append(cfg.Engines, gateway.EngineConfig{
@@ -284,7 +286,7 @@ func WriteGatewayConfig(path string, cfg gateway.Config) error {
 	if path == "" {
 		return fmt.Errorf("config: empty gateway config path")
 	}
-	file := gatewayFile{Listen: cfg.Listen, Token: cfg.Token}
+	file := gatewayFile{Listen: cfg.Listen, Token: cfg.Token, AdminToken: cfg.AdminToken}
 	for _, e := range cfg.Engines {
 		file.Engines = append(file.Engines, gatewayEngineFile{
 			ID:          e.ID,

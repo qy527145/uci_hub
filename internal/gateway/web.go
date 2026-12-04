@@ -125,6 +125,42 @@ func (g *Server) httpServer(wl *transport.WSListener) *http.Server {
 	return &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 }
 
+// adminSecret is the value the admin surface demands. ADMIN_TOKEN wins; the
+// shared console token is the fallback, so an operator who protects the
+// console keeps the admin panel at least as strict by default.
+func (g *Server) adminSecret() string {
+	if g.cfg.AdminToken != "" {
+		return g.cfg.AdminToken
+	}
+	return g.cfg.Token
+}
+
+// AdminProtected reports whether the admin surface needs a token.
+func (g *Server) AdminProtected() bool { return g.adminSecret() != "" }
+
+// checkAdmin guards the engine list and the provider switches. The public
+// console (status, guide, downloads) deliberately stays outside this check.
+func (g *Server) checkAdmin(rw http.ResponseWriter, r *http.Request) bool {
+	want := g.adminSecret()
+	if want == "" {
+		return true
+	}
+	tok := r.Header.Get("X-Admin-Token")
+	if tok == "" {
+		tok = strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	}
+	if tok == "" {
+		tok = r.URL.Query().Get("admin_token")
+	}
+	if tok == want {
+		return true
+	}
+	rw.Header().Set("Content-Type", "application/json")
+	rw.WriteHeader(http.StatusUnauthorized)
+	_ = json.NewEncoder(rw).Encode(map[string]string{"error": "admin token required"})
+	return false
+}
+
 // checkWebAuth enforces the shared token on the console/API via Bearer or
 // ?token= when one is configured.
 func (g *Server) checkWebAuth(rw http.ResponseWriter, r *http.Request) bool {

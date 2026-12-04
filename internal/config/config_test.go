@@ -117,6 +117,7 @@ func TestWriteGatewayRoundTrip(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "gateway.toml")
 	want := gateway.DefaultConfig()
 	want.Listen = "127.0.0.1:1234"
+	want.AdminToken = "admin-secret"
 	want.Engines = []gateway.EngineConfig{
 		{
 			ID:          "sh",
@@ -139,7 +140,7 @@ func TestWriteGatewayRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadGateway: %v", err)
 	}
-	if got.Listen != want.Listen || len(got.Engines) != 2 {
+	if got.Listen != want.Listen || got.AdminToken != "admin-secret" || len(got.Engines) != 2 {
 		t.Fatalf("round trip = %+v", got)
 	}
 	eng := got.Engines[0]

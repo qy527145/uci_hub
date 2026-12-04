@@ -1,36 +1,37 @@
 import { useEffect, useState } from 'react'
 import { api } from './api'
-import { Dot } from './ui'
 import type { Status } from './types'
 import Overview from './pages/Overview'
-import Engine from './pages/Engine'
+import Admin from './pages/Admin'
 import Guide from './pages/Guide'
 
-type Page = 'overview' | 'engine' | 'guide'
+type Page = 'overview' | 'guide' | 'admin'
+
+const pages: Page[] = ['overview', 'guide', 'admin']
 
 const nav: { group: string; items: { id: Page; label: string; glyph: string }[] }[] = [
   {
     group: '运行',
-    items: [
-      { id: 'overview', label: '概览', glyph: '♔' },
-      { id: 'engine', label: '本地引擎', glyph: '♖' },
-    ],
+    items: [{ id: 'overview', label: '概览', glyph: '♔' }],
   },
   {
     group: '接入',
     items: [{ id: 'guide', label: '接入引导', glyph: '♘' }],
   },
+  {
+    group: '管理',
+    items: [{ id: 'admin', label: '管理后台', glyph: '♜' }],
+  },
 ]
 
 function pageFromHash(): Page {
   const h = location.hash.replace('#/', '') as Page
-  return nav.some((g) => g.items.some((i) => i.id === h)) ? h : 'overview'
+  return pages.includes(h) ? h : 'overview'
 }
 
 export default function App() {
   const [page, setPage] = useState<Page>(pageFromHash())
   const [status, setStatus] = useState<Status | null>(null)
-  const [online, setOnline] = useState<boolean | null>(null)
 
   useEffect(() => {
     const onHash = () => setPage(pageFromHash())
@@ -46,13 +47,9 @@ export default function App() {
       ctrl = new AbortController()
       api
         .status(ctrl.signal)
-        .then((s) => {
-          setStatus(s)
-          setOnline(true)
-        })
+        .then(setStatus)
         .catch((e: unknown) => {
           if (e instanceof DOMException && e.name === 'AbortError') return
-          setOnline(false)
         })
     }
     load()
@@ -152,22 +149,6 @@ export default function App() {
           ))}
         </nav>
 
-        <div
-          style={{
-            borderTop: '1px solid var(--line)',
-            padding: '14px 10px 0',
-            fontSize: '0.72rem',
-            color: 'var(--slate)',
-            display: 'grid',
-            gap: 6,
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Dot tone={online === false ? 'clay' : online ? 'baize' : 'amber'} />
-            {online === false ? '网关不可达' : online ? '网关在线' : '连接中…'}
-          </div>
-          <code style={{ fontFamily: 'var(--mono)', color: 'var(--slate-dim)' }}>{status?.addr ?? '—'}</code>
-        </div>
       </aside>
 
       <main style={{ padding: '28px 34px 48px', minWidth: 0 }}>
@@ -176,8 +157,8 @@ export default function App() {
         </header>
         <div style={{ maxWidth: 1080 }}>
           {page === 'overview' && <Overview status={status} />}
-          {page === 'engine' && <Engine />}
           {page === 'guide' && <Guide />}
+          {page === 'admin' && <Admin />}
         </div>
       </main>
     </div>
