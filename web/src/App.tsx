@@ -18,11 +18,21 @@ const nav: { group: string; items: { id: Page; label: string; glyph: string }[] 
     group: '接入',
     items: [{ id: 'guide', label: '接入引导', glyph: '♘' }],
   },
-  {
-    group: '管理',
-    items: [{ id: 'admin', label: '管理后台', glyph: '♜' }],
-  },
 ]
+
+// The admin page has no nav entry on purpose: it is reached by URL
+// (#/admin) and gated by the admin token. Normal visitors never see it.
+const titles: Record<Page, string> = {
+  overview: '概览',
+  guide: '接入引导',
+  admin: '管理后台',
+}
+
+const subtitles: Record<Page, string> = {
+  overview: '网关与算力来源的实时状态，每 2 秒刷新',
+  guide: '把客户端或算力端接到这台网关',
+  admin: '配置本地引擎、拨入算力与服务策略',
+}
 
 function pageFromHash(): Page {
   const h = location.hash.replace('#/', '') as Page
@@ -65,11 +75,12 @@ export default function App() {
     setPage(p)
   }
 
-  const title = nav.flatMap((g) => g.items).find((i) => i.id === page)?.label
+  const title = titles[page]
 
   return (
-    <div style={{ display: 'grid', gridTemplateColumns: '232px 1fr', minHeight: '100vh' }}>
+    <div className="app-shell" style={{ display: 'grid', gridTemplateColumns: '232px 1fr', minHeight: '100vh' }}>
       <aside
+        className="app-aside"
         style={{
           borderRight: '1px solid var(--line)',
           padding: '22px 14px',
@@ -84,10 +95,10 @@ export default function App() {
           <div style={{ fontFamily: 'var(--serif)', fontSize: '1.25rem', fontWeight: 600, letterSpacing: '0.01em' }}>
             uci<span style={{ color: 'var(--brass)' }}>_</span>hub
           </div>
-          <div style={{ fontSize: '0.7rem', color: 'var(--slate)', marginTop: 2 }}>ws-ucinet 云端引擎 · 管理后台</div>
+          <div style={{ fontSize: '0.7rem', color: 'var(--slate)', marginTop: 2 }}>ws-ucinet 云端引擎</div>
         </div>
 
-        <nav style={{ flex: 1, display: 'grid', alignContent: 'start', gap: 18 }}>
+        <nav aria-label="主导航" style={{ flex: 1, display: 'grid', alignContent: 'start', gap: 18 }}>
           {nav.map((g) => (
             <div key={g.group}>
               <div
@@ -107,6 +118,7 @@ export default function App() {
                   <button
                     key={it.id}
                     onClick={() => go(it.id)}
+                    aria-current={active ? 'page' : undefined}
                     style={{
                       display: 'flex',
                       alignItems: 'center',
@@ -151,9 +163,10 @@ export default function App() {
 
       </aside>
 
-      <main style={{ padding: '28px 34px 48px', minWidth: 0 }}>
+      <main className="app-main" style={{ padding: '28px 34px 48px', minWidth: 0 }}>
         <header style={{ marginBottom: 22 }}>
           <h1 style={{ fontFamily: 'var(--serif)', fontSize: '1.6rem', fontWeight: 600, letterSpacing: '-0.005em' }}>{title}</h1>
+          <p style={{ fontSize: '0.78rem', color: 'var(--slate)', marginTop: 3 }}>{subtitles[page]}</p>
         </header>
         <div style={{ maxWidth: 1080 }}>
           {page === 'overview' && <Overview status={status} />}

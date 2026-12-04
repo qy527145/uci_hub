@@ -17,8 +17,8 @@
 
   --ivory: #ece4d6;
   --ivory-dim: #bfb7a8;
-  --slate: #77808f;
-  --slate-dim: #4d5562;
+  --slate: #7d8696;
+  --slate-dim: #626b7a;
 
   --brass: #d8a93f;
   --brass-hi: #ecc36a;
@@ -68,6 +68,27 @@ a:hover { color: var(--brass-hi); }
 :focus-visible { outline: 2px solid var(--brass); outline-offset: 2px; }
 button:focus:not(:focus-visible),
 a:focus:not(:focus-visible) { outline: none; }
+
+/* Tables read better when the hovered row lifts a shade. */
+tbody tr { transition: background-color .12s ease; }
+tbody tr:hover { background: rgba(236, 228, 214, 0.035); }
+
+/* Narrow screens: the sidebar becomes a header strip instead of stealing
+   half the viewport from the content. */
+@media (max-width: 860px) {
+  .app-shell { grid-template-columns: 1fr !important; }
+  .app-aside {
+    position: static !important;
+    height: auto !important;
+    border-right: none !important;
+    border-bottom: 1px solid var(--line);
+    padding: 16px 14px 10px !important;
+  }
+  .app-aside nav { grid-auto-flow: column; justify-content: start; gap: 6px !important; }
+  .app-aside nav > div { display: flex; align-items: center; gap: 4px; }
+  .app-aside nav > div > div:first-child { display: none; }
+  .app-main { padding: 20px 16px 40px !important; }
+}
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
