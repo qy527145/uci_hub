@@ -103,7 +103,7 @@ func (g *Server) apiGuide(rw http.ResponseWriter, r *http.Request) {
 		"auth":      g.cfg.Token != "",
 		"version":   protocol.Version,
 		"engines":   len(g.Engines()),
-		"downloads": listDownloads("uci_shell", "uci_gateway"),
+		"downloads": listDownloads(),
 		// Client shell: stdio-uci socket for the GUI, ws-ucinet plug toward us.
 		"client_cmd":  "./uci_shell --addr " + wsURL + token,
 		"client_init": "./uci_shell init --addr " + wsURL + token,

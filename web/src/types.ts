@@ -37,12 +37,19 @@ export interface EngineConfig {
   ready_timeout?: number
 }
 
+export interface DownloadInfo {
+  name: string
+  os: string
+  arch: string
+  size: number
+}
+
 export interface Guide {
   ws_url: string
   auth: boolean
   version: string
   engines: number
-  downloads: string[]
+  downloads: DownloadInfo[]
   client_cmd: string
   client_init: string
   compute_cmd: string

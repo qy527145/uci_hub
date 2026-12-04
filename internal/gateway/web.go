@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"sort"
 	"strings"
 	"time"
 
@@ -102,7 +103,14 @@ func (g *Server) httpServer(wl *transport.WSListener) *http.Server {
 	if dlDir == "" {
 		dlDir = "downloads"
 	}
-	mux.Handle("/downloads/", http.StripPrefix("/downloads/", http.FileServer(http.Dir(dlDir))))
+	// Client binaries are meant to be saved, not rendered inline.
+	files := http.FileServer(http.Dir(dlDir))
+	mux.Handle("/downloads/", http.StripPrefix("/downloads/", http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "" && r.URL.Path != "/" {
+			rw.Header().Set("Content-Disposition", "attachment")
+		}
+		files.ServeHTTP(rw, r)
+	})))
 	mux.HandleFunc("/", func(rw http.ResponseWriter, r *http.Request) {
 		if !g.checkWebAuth(rw, r) {
 			return
@@ -233,28 +241,76 @@ func (g *Server) statusSnapshot() StatusSnapshot {
 	return snap
 }
 
-// listDownloads enumerates binaries available under the downloads directory so
-// onboarding pages only offer what actually exists.
-func listDownloads(prefixes ...string) []string {
+// DownloadInfo is one client binary the console offers. Names follow
+// uci_shell-<os>-<arch>[.exe], which is what scripts/build.ts produces.
+type DownloadInfo struct {
+	Name string `json:"name"`
+	OS   string `json:"os"`
+	Arch string `json:"arch"`
+	Size int64  `json:"size"`
+}
+
+// listDownloads enumerates client shells under the downloads directory so the
+// onboarding page only offers what actually exists.
+func listDownloads() []DownloadInfo {
 	dir := os.Getenv("UCI_HUB_DOWNLOADS")
 	if dir == "" {
 		dir = "downloads"
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return []string{}
+		return []DownloadInfo{}
 	}
-	out := make([]string, 0, len(entries))
+	out := make([]DownloadInfo, 0, len(entries))
 	for _, e := range entries {
-		if e.IsDir() {
+		name := e.Name()
+		if e.IsDir() || !strings.HasPrefix(name, "uci_shell") {
 			continue
 		}
-		for _, prefix := range prefixes {
-			if strings.HasPrefix(e.Name(), prefix) {
-				out = append(out, e.Name())
-				break
-			}
+		osName, arch, ok := parseShellName(name)
+		if !ok {
+			continue
 		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		out = append(out, DownloadInfo{Name: name, OS: osName, Arch: arch, Size: info.Size()})
 	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].OS != out[j].OS {
+			return osRank(out[i].OS) < osRank(out[j].OS)
+		}
+		return out[i].Arch < out[j].Arch
+	})
 	return out
+}
+
+// parseShellName splits uci_shell-linux-amd64.exe into its parts. A bare
+// "uci_shell" (no suffix) describes the host build and is not offered.
+func parseShellName(name string) (osName, arch string, ok bool) {
+	if !strings.HasPrefix(name, "uci_shell") {
+		return "", "", false
+	}
+	rest := strings.TrimPrefix(name, "uci_shell")
+	rest = strings.TrimSuffix(rest, ".exe")
+	rest = strings.TrimPrefix(rest, "-")
+	parts := strings.SplitN(rest, "-", 2)
+	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+		return "", "", false
+	}
+	return parts[0], parts[1], true
+}
+
+// osRank orders the platform list Linux, macOS, Windows.
+func osRank(name string) int {
+	switch name {
+	case "linux":
+		return 0
+	case "darwin":
+		return 1
+	case "windows":
+		return 2
+	}
+	return 3
 }
