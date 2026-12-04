@@ -53,33 +53,137 @@ func main() {
 func usage() {
 	fmt.Fprint(os.Stdout, `uci_shell — adapter between stdio-uci and ws-ucinet
 
-usage:
-  uci_shell [--config PATH] [--addr URL] [--token TOKEN] [--mode client|server]
-            [--max-sessions N] [--engine-path PATH] [--engine-arg ARG]...
-            [--node-id ID] [--insecure] [--ca-file PEM] [-e KEY=VALUE]...
-  uci_shell init  [same flags] [--ping-interval 20s] [--idle-timeout 90s]
-  uci_shell config [--config PATH]
-  uci_shell version
+USAGE
+  uci_shell [options]            run (client mode unless --mode server)
+  uci_shell init [options]       write shell.toml, then run later with no options
+  uci_shell config [options]     print the effective configuration
+  uci_shell version              print version
+  uci_shell help                 this page
 
-modes:
-  client   (default) a chess GUI loads this binary as an engine.
-           stdio-uci 母口  ←  GUI          ws-ucinet 公口  →  gateway
-  server   this machine offers compute to a gateway.
-           stdio-uci 公口  →  engine       ws-ucinet 母口  →  gateway
+MODES
+  client (default)
+      A chess GUI loads this binary as an ordinary engine. The shell presents
+      the stdio-uci socket (母口) to the GUI and dials the gateway with the
+      ws-ucinet plug (公口).
 
-  --mode server requires --engine-path. --max-sessions (default 1) is this
-  machine's concurrent-session limit: the shell keeps that many links parked,
-  one engine session per link. The engine is spawned on first use, so unused
-  sessions cost nothing.
+          GUI  --stdio-uci-->  uci_shell  --ws-ucinet-->  gateway
 
-  --addr accepts ws:// or wss:// (host:port[/path] works too). For a gateway
-  behind a TLS-terminating proxy with a self-signed certificate, pass
-  --insecure or --ca-file the proxy's CA bundle.
-  Without flags the shell reads shell.toml beside the binary, which 'init'
-  writes, so a GUI can load the binary with no arguments.
+  server
+      This machine offers compute to a gateway. The shell dials out with the
+      ws-ucinet socket (母口) and spawns the local engine through the stdio-uci
+      plug (公口). One parked link = one concurrent session.
 
-  -e sets an environment variable for this process before it dials (repeatable).
-     -e KEY=VALUE passes the value literally; a bare -e KEY copies $KEY.
+          engine  <--stdio-uci--  uci_shell  --ws-ucinet-->  gateway
+
+      The engine is spawned on the first command that session receives, so an
+      idle link costs nothing. Server mode requires --engine-path.
+
+OPTIONS
+  --addr URL
+      Gateway address. Accepts ws://host:port/path, wss://host:port/path, or a
+      bare host:port (ws:// and /uci_net are assumed). A path already present
+      is kept, including a reverse-proxy mount prefix such as /uci_gateway.
+      Fallback: $UCI_HUB_ADDR, then shell.toml. Required in both modes.
+      Default: none
+
+  --token TOKEN
+      Shared token for ws-ucinet authentication. Must match the gateway's
+      token; empty means the gateway expects none.
+      Default: empty ($UCI_HUB_TOKEN, then shell.toml)
+
+  --mode client|server
+      Which pair of ports this process presents. See MODES above.
+      Default: client
+
+  --max-sessions N
+      Server mode only. Concurrent sessions this machine offers: the shell
+      keeps N provider links parked, and each link serves one engine process
+      at a time. The gateway schedules up to this many sessions onto the node.
+      Values <= 0 fall back to 1.
+      Default: 1
+
+  --engine-path PATH
+      Server mode only, required. Path to the local UCI engine executable
+      (Pikafish, Stockfish, ...). It must exist and be executable.
+      Default: none
+
+  --engine-arg ARG
+      Extra argv entry for the engine, e.g. a config file. Repeatable; each
+      flag appends one argument.
+      Default: none
+
+  --node-id ID
+      Server mode only. Stable identity for this machine. All links with the
+      same id aggregate into one compute node on the gateway, so a reconnect
+      keeps the operator's enable/disable choice. When empty it is derived
+      from hostname + gateway address + engine path.
+      Default: derived
+
+  --ping-interval DUR
+      Keepalive interval: this process sends PING this often on every link it
+      dials, which also keeps NAT mappings open.
+      Default: 20s (example values: 10s, 1m)
+
+  --idle-timeout DUR
+      How long a link may stay silent before this process treats it as dead
+      and reconnects. The gateway applies its own timeout to the links it
+      accepts, independently of this value.
+      Default: 90s
+
+  --insecure
+      wss:// only. Skip certificate verification. Intended for a gateway
+      behind a reverse proxy with a self-signed certificate.
+      Default: off
+
+  --ca-file PATH
+      wss:// only. PEM bundle added to the system trust store for this
+      process, for a private CA that signed the proxy certificate.
+      Default: none
+
+  -e KEY=VALUE
+      Set an environment variable for this process before it dials (useful for
+      https_proxy when a GUI launches the shell with no environment control).
+      Repeatable. A bare "-e KEY" copies the current value of $KEY.
+      Default: none
+
+  --version
+      Print the version and exit.
+
+ENVIRONMENT
+  UCI_HUB_ADDR       fallback for --addr
+  UCI_HUB_TOKEN      fallback for --token
+  UCI_HUB_CONFIG     fallback for --config when it is not passed
+
+FILES
+  shell.toml         Written by "uci_shell init" (mode 0600) next to the
+                     binary unless --config points elsewhere. Read
+                     automatically when no flags are given, which is how a GUI
+                     that cannot pass arguments is configured.
+
+EXAMPLES
+  # Client: let a GUI use the shell as an engine, talking to a local gateway
+  uci_shell --addr ws://127.0.0.1:11717/uci_net
+
+  # Client, one-time setup for a GUI that cannot pass flags
+  uci_shell init --addr ws://127.0.0.1:11717/uci_net
+  uci_shell                       # later: no arguments, reads shell.toml
+
+  # Compute: offer 4 concurrent sessions backed by Pikafish
+  uci_shell --addr ws://192.168.145.125:11717/uci_net \
+            --mode server \
+            --engine-path /usr/local/bin/pikafish \
+            --max-sessions 4
+
+  # Compute behind a gateway that uses a self-signed TLS certificate
+  uci_shell --addr wss://hub.example.com/uci_gateway/uci_net \
+            --mode server --engine-path /usr/local/bin/pikafish \
+            --insecure
+
+  # Through an HTTP proxy without touching the GUI's environment
+  uci_shell --addr ws://10.0.0.5:11717/uci_net -e https_proxy=http://127.0.0.1:7897
+
+  # Inspect what would actually be used
+  uci_shell config
 `)
 }
 

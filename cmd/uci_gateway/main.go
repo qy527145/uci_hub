@@ -44,41 +44,126 @@ func main() {
 func usage() {
 	fmt.Fprint(os.Stdout, `uci_gateway — ws-ucinet hub: console + admin API + engine sessions
 
-usage:
-  uci_gateway [--host 0.0.0.0] [--port 11717] [--listen HOST:PORT]
-              [--engine-path PATH]... [--engine-arg ARG]... [--engine-max-sessions N]
-              [--token TOKEN] [--config PATH] [--state PATH]
-  uci_gateway init [--config PATH] [--host HOST] [--port PORT]
-                   [--engine-path PATH]... [--engine-max-sessions N] [--token TOKEN]
-  uci_gateway config [--config PATH]
-  uci_gateway version
+USAGE
+  uci_gateway [options]          run
+  uci_gateway init [options]     write gateway.toml, then run later with no options
+  uci_gateway config [options]   print the effective configuration
+  uci_gateway version            print version
+  uci_gateway help               this page
 
-One port carries three things:
-  /            web console (overview + onboarding)
-  /api/*       status/guide are public; engines/providers need the admin token
-  /uci_net     ws-ucinet endpoint
+SURFACES
+  One TCP port carries everything:
+    /            web console (overview + onboarding)
+    /api/*       status and guide are public; engines and providers need the
+                 admin token (see --admin-token)
+    /uci_net     ws-ucinet endpoint for client shells and compute shells
+    /downloads/  client binaries taken from the downloads directory
 
-Every connection declares its port in HELLO:
-  role = "consumer"  a client shell plugs in (公口 → 母口)
-  role = "provider"  a compute shell offers sessions (母口 → 公口)
+PORTS AND ROLES
+  Every connection declares its role in HELLO, and the role decides which port
+  it holds — not who dialed.
+    role = consumer   a client shell plugs in      公口 → 母口
+    role = provider   a compute shell offers slots 母口 → 公口
+  The gateway never dials anybody. Client shells and compute shells both dial
+  in, so they can sit behind NAT.
 
-The gateway never dials anybody. To add compute, run on the compute machine:
-  uci_shell --addr ws://THIS_HOST:11717/uci_net --mode server --engine-path ENGINE
+OPTIONS
+  --listen HOST:PORT
+      Full listen address. Overrides --host/--port.
+      Default: from gateway.toml, else 0.0.0.0:11717
 
-With --engine-path set, this gateway also serves its own engine, up to
---engine-max-sessions concurrent sessions per engine (default 4).
+  --host HOST
+      Listen host, used when --listen is not given.
+      Default: 0.0.0.0
 
-Compute machines declare their own limit: uci_shell --mode server
---max-sessions N keeps N links parked, one engine session per link.
-The admin page shows both numbers as "max sessions" and only lets you edit the
-local engines; a compute node's limit stays with the machine that announced it.
+  --port N
+      Listen port, used when --listen is not given. Carries the console, the
+      admin API, ws-ucinet and downloads.
+      Default: 11717
 
-The console's admin surface (engine list, compute switches) has no nav entry:
-open /#/admin. Set ADMIN_TOKEN (env or --admin-token) to require a token there;
-without it the admin page is open to anyone who can reach the console.
+  --engine-path PATH
+      Local UCI engine executable. Repeatable: pass it once per engine to run
+      several engines side by side. Each session spawns one engine process.
+      Passing any --engine-path replaces the engine list from gateway.toml.
+      Default: none (pure scheduler fed by compute shells)
 
-Without flags the gateway reads gateway.toml beside the binary (write it with
-'uci_gateway init').
+  --engine-arg ARG
+      Extra argv entry appended to every engine started from --engine-path.
+      Repeatable. Not applied to engines already in gateway.toml.
+      Default: none
+
+  --engine-max-sessions N
+      Concurrent sessions one local engine may serve. Applies to the engines
+      given by --engine-path (and to gateway.toml engines when --engine-path
+      is absent but this flag is set). 0 means "use the default".
+      Default: 4
+
+  --token TOKEN
+      Shared token for ws-ucinet peers and for opening the console. Empty
+      means no authentication on the wire or on the public pages.
+      Default: empty (from gateway.toml)
+
+  --admin-token TOKEN
+      Token required by the admin surface: GET/PUT /api/engines,
+      PATCH /api/providers and the /#/admin page. When empty it falls back to
+      --token, so a protected console never yields an open admin page.
+      Default: $ADMIN_TOKEN, else empty
+
+  --config PATH
+      Config file. When empty the gateway uses $UCI_HUB_GATEWAY_CONFIG, then
+      gateway.toml beside the binary if it exists.
+      Default: none
+
+  --state PATH
+      JSON file remembering which compute nodes the operator switched off.
+      Engine definitions live in gateway.toml instead.
+      Default: <config>-state.json (derived from --config)
+
+ENVIRONMENT
+  ADMIN_TOKEN              fallback for --admin-token
+  UCI_HUB_GATEWAY_CONFIG   fallback for --config
+  UCI_HUB_DOWNLOADS        directory served under /downloads/
+                           (default: ./downloads)
+
+FILES
+  gateway.toml       Written by "uci_gateway init" (mode 0600). Holds listen
+                     address, tokens and the [[engines]] list. Edits made in
+                     the admin console are written back here.
+  gateway-state.json Operator's enable/disable choice per compute node.
+
+ADMIN CONSOLE
+  Public pages: overview and onboarding. The admin page has no navigation
+  entry: open http://HOST:PORT/#/admin and enter the admin token. It edits the
+  local engine list and switches compute nodes on or off. Service-policy
+  settings will land there too.
+
+EXAMPLES
+  # One gateway with one local engine and the web console
+  uci_gateway --host 0.0.0.0 --port 11717 \
+              --engine-path /usr/local/bin/pikafish \
+              --admin-token "$(openssl rand -hex 16)"
+
+  # Several local engines, 8 sessions each
+  uci_gateway --engine-path /opt/pikafish --engine-path /opt/stockfish \
+              --engine-max-sessions 8
+
+  # Pure scheduler: no local engine, compute comes from shells that dial in
+  uci_gateway --port 11717
+
+  # Write a config once, then start with no arguments
+  uci_gateway init --host 0.0.0.0 --port 11717 \
+                   --engine-path /usr/local/bin/pikafish --engine-max-sessions 4
+  uci_gateway
+
+  # Protect the admin page
+  ADMIN_TOKEN=choose-a-secret uci_gateway --engine-path /opt/pikafish
+
+  # Cascading: GW_B treats "a client shell pointing at GW_A" as its engine
+  uci_gateway --engine-path /usr/local/bin/uci_shell \
+              --engine-arg --addr --engine-arg ws://GW_A:11717/uci_net
+
+  # Inspect the effective configuration
+  uci_gateway config
 `)
 }
 
