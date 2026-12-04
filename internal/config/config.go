@@ -122,6 +122,12 @@ func LoadShell(path string) (shell.Config, error) {
 		Env:     f.Engine.Env,
 		Options: f.Engine.Options,
 	}
+	// A relative engine path in shell.toml means "next to shell.toml". The
+	// shell is often launched by a chess GUI whose working directory is
+	// somewhere else entirely, so resolving here is what makes it stable.
+	if !filepath.IsAbs(cfg.Engine.Path) {
+		cfg.Engine.Path = filepath.Join(filepath.Dir(path), cfg.Engine.Path)
+	}
 	var err error
 	if cfg.PingInterval, err = parseDur(f.PingInterval, cfg.PingInterval); err != nil {
 		return cfg, err

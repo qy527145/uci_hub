@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 
@@ -84,6 +85,8 @@ OPTIONS
   --engine-path PATH
       Local UCI engine executable. Repeatable: pass it once per engine to run
       several engines side by side. Each session spawns one engine process.
+      Absolute or relative; a flag path is resolved against the working
+      directory, a path in hub.toml against the directory holding hub.toml.
       Passing any --engine-path replaces the engine list from hub.toml.
       Default: none (pure scheduler fed by compute shells)
 
@@ -186,6 +189,7 @@ func run(args []string, log *slog.Logger) {
 	if err != nil {
 		fatal(log, err)
 	}
+	cfg.BaseDir = configDir(path)
 	if *listen != "" {
 		cfg.Listen = *listen
 	} else if flagSet(fs, "host") || flagSet(fs, "port") {
@@ -267,6 +271,7 @@ func runInit(args []string) {
 			cfg = existing
 		}
 	}
+	cfg.BaseDir = configDir(path)
 	if *listen != "" {
 		cfg.Listen = *listen
 	} else if *host != "" || *port != 0 {
@@ -371,12 +376,26 @@ func applyListen(addr, host string, port int) string {
 func applyEngineFlags(cfg *hub.Config, paths, args []string, max int) {
 	cfg.Engines = nil
 	for _, p := range paths {
+		// A path typed on the command line is relative to the shell that ran
+		// it, not to hub.toml; pin it while we still know the working dir.
+		if abs, err := filepath.Abs(p); err == nil {
+			p = abs
+		}
 		cfg.Engines = append(cfg.Engines, hub.EngineConfig{
 			Path:        p,
 			Args:        append([]string(nil), args...),
 			MaxSessions: max,
 		})
 	}
+}
+
+// configDir is the directory relative engine paths in the config file are
+// taken from. No config file means the working directory.
+func configDir(path string) string {
+	if path == "" {
+		return ""
+	}
+	return filepath.Dir(path)
 }
 
 func redact(token string) string {

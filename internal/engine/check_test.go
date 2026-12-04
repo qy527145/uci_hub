@@ -6,8 +6,11 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 
 	"uci_hub/internal/engine"
+	"uci_hub/internal/testutil"
+	"uci_hub/internal/uci"
 )
 
 func TestCheckPathRejectsMissingAndDirectory(t *testing.T) {
@@ -59,4 +62,52 @@ func TestCheckModeWindowsIgnoresPermBits(t *testing.T) {
 	if err := engine.CheckMode("linux", false, 0o644); !errors.Is(err, engine.ErrNotExecutable) {
 		t.Fatalf("linux mode 0644 = %v, want ErrNotExecutable", err)
 	}
+}
+
+// A relative path is a filesystem path, not a PATH lookup. Go's exec.Command
+// sends a bare name like "pikafish" through LookPath, which ignores the
+// working directory, so the engine passed validation and then failed to start.
+func TestStartAcceptsRelativePath(t *testing.T) {
+	dir := t.TempDir()
+	data, err := os.ReadFile(testutil.FakeEngine(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "fakefish"), data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+
+	e, err := engine.Start(engine.Config{Path: "fakefish"})
+	if err != nil {
+		t.Fatalf("Start with relative path: %v", err)
+	}
+	defer e.Close()
+	if err := e.Send("uci"); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	if line, ok := testutil.WaitLine(e.Lines(), 3*time.Second, uci.IsUCIOK); !ok {
+		t.Fatalf("no uciok, got %q", line)
+	}
+}
+
+func TestStartAcceptsDottedRelativePath(t *testing.T) {
+	dir := t.TempDir()
+	data, err := os.ReadFile(testutil.FakeEngine(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "engines"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "engines", "fakefish"), data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+
+	e, err := engine.Start(engine.Config{Path: filepath.Join("engines", "fakefish")})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer e.Close()
 }

@@ -18,6 +18,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -104,7 +105,10 @@ OPTIONS
 
   --engine-path PATH
       Server mode only, required. Path to the local UCI engine executable
-      (Pikafish, Stockfish, ...). It must exist and be executable.
+      (Pikafish, Stockfish, ...). It must exist and be executable. Absolute
+      or relative: a flag path is resolved against the working directory, a
+      path in shell.toml against the directory holding shell.toml, so a GUI
+      that starts the binary elsewhere still finds the engine.
       Default: none
 
   --engine-arg ARG
@@ -230,7 +234,10 @@ func runShell(args []string, log *slog.Logger) {
 		cfg.NodeID = *nodeID
 	}
 	if *enginePath != "" {
-		cfg.Engine.Path = *enginePath
+		// Typed in this shell, so it means a path relative to the working
+		// directory. Pin it: shell.toml is read later from wherever the GUI
+		// launches the binary.
+		cfg.Engine.Path = absOrSelf(*enginePath)
 	}
 	if len(*engineArgs) > 0 {
 		cfg.Engine.Args = append([]string(nil), *engineArgs...)
@@ -245,7 +252,7 @@ func runShell(args []string, log *slog.Logger) {
 		cfg.Insecure = true
 	}
 	if *caFile != "" {
-		cfg.CAFile = *caFile
+		cfg.CAFile = absOrSelf(*caFile)
 	}
 	if cfg.Env, err = envkv.Merge(cfg.Env, *env); err != nil {
 		fatal(log, err)
@@ -268,6 +275,15 @@ func runShell(args []string, log *slog.Logger) {
 
 // runInit writes the shell config. Fields not passed are inherited from an
 // existing config at the same path, so init can be re-run to change one value.
+// absOrSelf resolves p against the working directory so a value typed now
+// keeps its meaning when the config is read from somewhere else.
+func absOrSelf(p string) string {
+	if abs, err := filepath.Abs(p); err == nil {
+		return abs
+	}
+	return p
+}
+
 func runInit(args []string) {
 	fs := flag.NewFlagSet("uci_cli init", flag.ExitOnError)
 	configPath := fs.String("config", "", "path to write (default: beside the binary)")
@@ -317,7 +333,10 @@ func runInit(args []string) {
 		cfg.NodeID = *nodeID
 	}
 	if *enginePath != "" {
-		cfg.Engine.Path = *enginePath
+		// Typed in this shell, so it means a path relative to the working
+		// directory. Pin it: shell.toml is read later from wherever the GUI
+		// launches the binary.
+		cfg.Engine.Path = absOrSelf(*enginePath)
 	}
 	if len(*engineArgs) > 0 {
 		cfg.Engine.Args = append([]string(nil), *engineArgs...)
@@ -326,7 +345,7 @@ func runInit(args []string) {
 		cfg.Insecure = true
 	}
 	if *caFile != "" {
-		cfg.CAFile = *caFile
+		cfg.CAFile = absOrSelf(*caFile)
 	}
 	var err error
 	if cfg.Env, err = envkv.Merge(cfg.Env, *env); err != nil {

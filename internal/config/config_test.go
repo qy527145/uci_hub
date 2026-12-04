@@ -253,3 +253,44 @@ ping_interval = "soon"
 		t.Fatal("invalid duration should fail")
 	}
 }
+
+// A relative engine path in shell.toml is resolved against the directory
+// holding shell.toml, so a GUI launching the binary from another working
+// directory still finds the engine.
+func TestLoadShellResolvesEnginePathAgainstConfigDir(t *testing.T) {
+	dir := t.TempDir()
+	engines := filepath.Join(dir, "engines")
+	if err := os.MkdirAll(engines, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(dir, "shell.toml")
+	body := `addr = "ws://127.0.0.1:11717/uci_net"
+mode = "server"
+[engine]
+path = "engines/fakefish"
+`
+	if err := os.WriteFile(cfgPath, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadShell(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(engines, "fakefish")
+	if cfg.Engine.Path != want {
+		t.Fatalf("engine path = %q, want %q", cfg.Engine.Path, want)
+	}
+
+	// An absolute path passes through untouched.
+	absBody := "addr = \"ws://127.0.0.1:11717/uci_net\"\nmode = \"server\"\n[engine]\npath = \"" + want + "\"\n"
+	if err := os.WriteFile(cfgPath, []byte(absBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = LoadShell(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Engine.Path != want {
+		t.Fatalf("absolute engine path = %q, want %q", cfg.Engine.Path, want)
+	}
+}

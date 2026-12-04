@@ -35,12 +35,23 @@ type EngineConfig struct {
 // Enabled reports whether the engine may take new sessions.
 func (e EngineConfig) Enabled() bool { return e.Path != "" && !e.Disabled }
 
+// resolvedPath is the engine executable as a real path: a relative Path is
+// taken from base, the directory holding hub.toml. Keeping the operator's
+// spelling in the config and resolving here means a relative path still works
+// when the process is started from another directory.
+func (e EngineConfig) resolvedPath(base string) string {
+	if e.Path == "" || filepath.IsAbs(e.Path) || base == "" {
+		return e.Path
+	}
+	return filepath.Join(base, e.Path)
+}
+
 // normalizeEngines validates a list, fills defaults, and assigns unique IDs.
-func normalizeEngines(list []EngineConfig) ([]EngineConfig, error) {
+func normalizeEngines(list []EngineConfig, base string) ([]EngineConfig, error) {
 	out := make([]EngineConfig, 0, len(list))
 	used := map[string]bool{}
 	for i, e := range list {
-		if err := e.normalize(); err != nil {
+		if err := e.normalize(base); err != nil {
 			return nil, err
 		}
 		if e.ID == "" {
@@ -91,8 +102,9 @@ func slug(s string) string {
 	return strings.Trim(b.String(), "-")
 }
 
-// normalize fills defaults and validates the executable.
-func (e *EngineConfig) normalize() error {
+// normalize fills defaults and validates the executable against base (the
+// directory of hub.toml) when the path is relative.
+func (e *EngineConfig) normalize(base string) error {
 	env, err := envkv.Parse(e.Env)
 	if err != nil {
 		return fmt.Errorf("hub: engine %q env: %w", e.ID, err)
@@ -107,17 +119,17 @@ func (e *EngineConfig) normalize() error {
 	if e.MaxSessions < 0 {
 		return fmt.Errorf("hub: engine %q max_sessions cannot be negative", e.ID)
 	}
-	if err := engine.CheckPath(e.Path); err != nil {
-		return fmt.Errorf("hub: engine %q path %q: %w", e.ID, e.Path, err)
+	if err := engine.CheckPath(e.resolvedPath(base)); err != nil {
+		return fmt.Errorf("hub: engine %q path %q: %w", e.ID, e.resolvedPath(base), err)
 	}
 	return nil
 }
 
 // startEngine spawns the configured engine with its options applied and waits
 // for readyok.
-func startEngine(cfg EngineConfig) (*engine.Session, error) {
+func startEngine(cfg EngineConfig, base string) (*engine.Session, error) {
 	return engine.StartSession(engine.Config{
-		Path: cfg.Path,
+		Path: cfg.resolvedPath(base),
 		Args: cfg.Args,
 		Env:  cfg.Env,
 	}, cfg.Options, cfg.ReadyTimeout)

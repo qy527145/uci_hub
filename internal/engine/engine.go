@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -46,7 +47,19 @@ func Start(cfg Config) (*Engine, error) {
 	if cfg.Path == "" {
 		return nil, errors.New("engine: empty path")
 	}
-	cmd := exec.Command(cfg.Path, cfg.Args...)
+	// A relative path names a file on disk, not an entry in $PATH. Going
+	// through exec.Command with a bare name would run LookPath, which ignores
+	// the working directory, so "pikafish" passed validation and then failed
+	// to start. Resolve first; execve then takes it as a normal path.
+	path := cfg.Path
+	if !filepath.IsAbs(path) {
+		abs, err := filepath.Abs(path)
+		if err != nil {
+			return nil, fmt.Errorf("engine: resolve %q: %w", cfg.Path, err)
+		}
+		path = abs
+	}
+	cmd := exec.Command(path, cfg.Args...)
 	if cfg.Dir != "" {
 		cmd.Dir = cfg.Dir
 	}

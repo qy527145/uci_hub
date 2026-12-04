@@ -40,6 +40,9 @@ type Config struct {
 	// Engines are the local UCI engines. Empty means this Hub has no local
 	// compute of its own and relies on inbound provider slots.
 	Engines []EngineConfig
+	// BaseDir anchors relative engine paths: it is the directory holding
+	// hub.toml. Empty falls back to the process working directory.
+	BaseDir string
 }
 
 // DefaultConfig returns the documented defaults.
@@ -52,7 +55,7 @@ func (c *Config) Validate() error {
 	if c.Listen == "" {
 		return errors.New("hub: listen address is required")
 	}
-	engines, err := normalizeEngines(c.Engines)
+	engines, err := normalizeEngines(c.Engines, c.BaseDir)
 	if err != nil {
 		return err
 	}
@@ -273,7 +276,7 @@ func (g *Server) bindLocal(sessionID string) (*backend, error) {
 		g.loads[eng.ID]++
 		g.mu.Unlock()
 
-		sess, err := startEngine(eng)
+		sess, err := startEngine(eng, g.cfg.BaseDir)
 		if err != nil {
 			g.mu.Lock()
 			g.loads[eng.ID]--

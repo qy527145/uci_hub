@@ -70,7 +70,7 @@ func (g *Server) saveState() {
 // they are bound to; new sessions use the new list. The change is written back
 // to the config file when a persist callback is installed.
 func (g *Server) SetEngines(list []EngineConfig) error {
-	engines, err := normalizeEngines(list)
+	engines, err := normalizeEngines(list, g.cfg.BaseDir)
 	if err != nil {
 		return err
 	}

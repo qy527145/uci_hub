@@ -504,3 +504,33 @@ func TestProviderSlotLeavesPoolWhenLinkCloses(t *testing.T) {
 		t.Fatalf("provider still listed after its link closed: %+v", statusOf(t, addr).Sources)
 	}
 }
+
+// A relative engine path is resolved against the directory holding hub.toml,
+// so the config keeps working when the hub is launched from elsewhere (a
+// supervisor unit, a systemd unit, a different shell).
+func TestRelativeEnginePathResolvesAgainstBaseDir(t *testing.T) {
+	dir := t.TempDir()
+	data, err := os.ReadFile(testutil.FakeEngine(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "fakefish"), data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := hub.DefaultConfig()
+	cfg.BaseDir = dir
+	cfg.Engines = []hub.EngineConfig{{
+		Path:         "fakefish",
+		MaxSessions:  1,
+		ReadyTimeout: 5 * time.Second,
+	}}
+	addr, stop := testutil.StartHub(t, cfg)
+	defer stop()
+
+	l := dialConsumer(t, addr)
+	if err := l.Send("uci"); err != nil {
+		t.Fatalf("send uci: %v", err)
+	}
+	expectLine(t, l.Outputs(), 5*time.Second, func(s string) bool { return s == "uciok" })
+}
