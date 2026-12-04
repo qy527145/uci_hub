@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { api } from '../api'
 import { appPath, rebaseWS } from '../base'
 import { Button, Card, Segmented } from '../ui'
@@ -12,9 +12,54 @@ const platforms = [
 
 type Platform = (typeof platforms)[number]['id']
 
+function platformLabel(os: string): string {
+  return platforms.find((p) => p.os === os)?.label ?? os
+}
+
+function archLabel(os: string, arch: string): string {
+  if (os === 'darwin' && arch === 'arm64') return 'Apple Silicon'
+  if (os === 'darwin' && arch === 'amd64') return 'Intel'
+  return arch
+}
+
 function sizeText(bytes: number): string {
   if (bytes >= 1 << 20) return `${(bytes / (1 << 20)).toFixed(1)} MB`
   return `${Math.max(1, Math.round(bytes / 1024))} KB`
+}
+
+/** Synchronous first guess so the platform control does not flash before the
+ *  async detection lands. */
+function guessPlatform(): Platform {
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent.toLowerCase() : ''
+  if (ua.includes('windows')) return 'windows'
+  if (ua.includes('mac os') || ua.includes('macintosh')) return 'darwin'
+  return 'linux'
+}
+
+/** What this browser is running on. userAgentData is the honest source where
+ *  it exists; the UA string is the fallback. */
+async function detectHost(): Promise<{ os: Platform | null; arch: string }> {
+  const nav = navigator as Navigator & {
+    userAgentData?: { platform?: string; getHighEntropyValues?: (h: string[]) => Promise<{ architecture?: string }> }
+  }
+  let os: Platform | null = null
+  const ua = nav.userAgent.toLowerCase()
+  const plat = (nav.userAgentData?.platform ?? '').toLowerCase()
+  if (plat.includes('mac') || ua.includes('mac os')) os = 'darwin'
+  else if (plat.includes('win') || ua.includes('windows')) os = 'windows'
+  else if (plat.includes('linux') || ua.includes('linux')) os = 'linux'
+
+  let arch = /aarch64|arm64/.test(ua) ? 'arm64' : 'amd64'
+  try {
+    const high = await nav.userAgentData?.getHighEntropyValues?.(['architecture'])
+    if (high?.architecture === 'arm') arch = 'arm64'
+    else if (high?.architecture === 'x86') arch = 'amd64'
+  } catch {
+    // No high-entropy hints; the UA guess stands.
+  }
+  // Windows and Linux builds here are amd64 only; macOS is Apple Silicon first.
+  if (os === 'darwin' && !/intel/.test(ua)) arch = 'arm64'
+  return { os, arch }
 }
 
 /** Browsers only expose the async clipboard API on secure contexts; a plain
@@ -43,33 +88,60 @@ async function copyText(text: string): Promise<boolean> {
   }
 }
 
-function Command({ label, text, tone }: { label: string; text: string; tone?: 'brass' }) {
-  const [copied, setCopied] = useState<'idle' | 'ok' | 'fail'>('idle')
+function CopyButton({ text, label }: { text: string; label?: string }) {
+  const [state, setState] = useState<'idle' | 'ok' | 'fail'>('idle')
   const copy = () => {
     copyText(text).then((ok) => {
-      setCopied(ok ? 'ok' : 'fail')
-      setTimeout(() => setCopied('idle'), 1500)
+      setState(ok ? 'ok' : 'fail')
+      setTimeout(() => setState('idle'), 1600)
     })
   }
   return (
-    <div style={{ marginTop: 14 }}>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-        <div style={{ fontSize: '0.76rem', color: 'var(--slate)' }}>{label}</div>
-        <Button onClick={copy}>{copied === 'ok' ? '已复制' : copied === 'fail' ? '复制失败' : '复制'}</Button>
+    <Button onClick={copy} style={{ padding: '5px 11px', fontSize: '0.74rem' }}>
+      <span aria-live="polite">{state === 'ok' ? '已复制' : state === 'fail' ? '复制失败' : label ?? '复制'}</span>
+    </Button>
+  )
+}
+
+function Command({ step, label, text, tone }: { step?: string; label: string; text: string; tone?: 'brass' }) {
+  return (
+    <div style={{ marginTop: 16 }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginBottom: 6 }}>
+        <div style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
+          {step && (
+            <span
+              style={{
+                fontFamily: 'var(--serif)',
+                fontSize: '0.72rem',
+                color: 'var(--brass)',
+                border: '1px solid var(--brass-line)',
+                borderRadius: 999,
+                width: 18,
+                height: 18,
+                display: 'inline-grid',
+                placeItems: 'center',
+                flexShrink: 0,
+              }}
+            >
+              {step}
+            </span>
+          )}
+          <span style={{ fontSize: '0.78rem', color: 'var(--slate)' }}>{label}</span>
+        </div>
+        <CopyButton text={text} />
       </div>
       <pre
         style={{
-          marginTop: 6,
           background: 'var(--ink-0)',
           border: '1px solid var(--line)',
           borderRadius: 'var(--r-md)',
           padding: '12px 14px',
           fontFamily: 'var(--mono)',
           fontSize: '0.78rem',
+          lineHeight: 1.65,
           color: tone === 'brass' ? 'var(--brass-hi)' : 'var(--ivory-dim)',
           overflowX: 'auto',
-          whiteSpace: 'pre-wrap',
-          wordBreak: 'break-all',
+          whiteSpace: 'pre',
         }}
       >
         <code>{text}</code>
@@ -78,68 +150,60 @@ function Command({ label, text, tone }: { label: string; text: string; tone?: 'b
   )
 }
 
-/** Picks the best available build for a platform: prefer the arch the page is
- *  likely viewed from, otherwise the first configured build. */
-function pickDownload(list: DownloadInfo[], platform: Platform): DownloadInfo | undefined {
-  const candidates = list.filter((d) => d.os === platform)
-  if (!candidates.length) return undefined
-  const ua = typeof navigator !== 'undefined' ? navigator.userAgent.toLowerCase() : ''
-  const preferred = ua.includes('arm') || ua.includes('aarch') ? 'arm64' : 'amd64'
-  return candidates.find((d) => d.arch === preferred) ?? candidates[0]
-}
-
 export default function Guide() {
   const [info, setInfo] = useState<GuideInfo | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [platform, setPlatform] = useState<Platform>('linux')
+  const [host, setHost] = useState<{ os: Platform | null; arch: string } | null>(null)
+  const [platform, setPlatform] = useState<Platform>(guessPlatform)
   const [copiedName, setCopiedName] = useState<string | null>(null)
 
   useEffect(() => {
+    detectHost().then(setHost)
     api
       .guide()
-      .then((g) => {
-        setInfo(g)
-        // Land on the platform this browser runs on when a build exists.
-        const ua = navigator.userAgent.toLowerCase()
-        const guess: Platform = ua.includes('windows') ? 'windows' : ua.includes('mac') ? 'darwin' : 'linux'
-        if (g.downloads.some((d) => d.os === guess)) setPlatform(guess)
-      })
+      .then(setInfo)
       .catch((e: unknown) => setError(String(e)))
   }, [])
+
+  useEffect(() => {
+    if (host?.os) setPlatform(host.os)
+  }, [host])
 
   const ws = rebaseWS(info?.ws_url)
   const token = info?.auth ? ' --token YOUR_TOKEN' : ''
   const downloads = info?.downloads ?? []
-  const choice = pickDownload(downloads, platform)
   const available = platforms.filter((p) => downloads.some((d) => d.os === p.os))
 
-  const url = choice ? `${location.origin}${appPath(`/downloads/${choice.name}`)}` : ''
+  // Prefer the detected architecture, then whatever build exists.
+  const picked = useMemo(() => {
+    const candidates = downloads.filter((d) => d.os === platform)
+    if (!candidates.length) return undefined
+    return candidates.find((d) => d.arch === host?.arch) ?? candidates[0]
+  }, [downloads, platform, host])
 
-  const download = choice
+  const url = picked ? `${location.origin}${appPath(`/downloads/${picked.name}`)}` : ''
+
+  const fetchPart = picked
     ? platform === 'windows'
       ? `curl.exe -fLo uci_shell.exe ${url}`
-      : `curl -fLo uci_shell ${url} && chmod +x uci_shell`
+      : `curl -fLo uci_shell ${url} \\\n  && chmod +x uci_shell`
     : ''
-  const clientCmd = choice
-    ? platform === 'windows'
-      ? `${download}; .\\uci_shell.exe --addr ${ws}${token}`
-      : `${download} && ./uci_shell --addr ${ws}${token}`
+  const runPart = platform === 'windows' ? '.\\uci_shell.exe' : './uci_shell'
+  const join = platform === 'windows' ? ' ; ' : ' \\\n  && '
+
+  const clientCmd = picked ? `${fetchPart}${join}${runPart} --addr ${ws}${token}` : ''
+  const clientInit = picked ? `${fetchPart}${join}${runPart} init --addr ${ws}${token}` : ''
+  const computeCmd = picked
+    ? `${fetchPart}${join}${runPart} --addr ${ws} \\\n       --mode server \\\n       --engine-path ENGINE_PATH${token}`
     : ''
-  const clientInit = choice
-    ? platform === 'windows'
-      ? `${download}; .\\uci_shell.exe init --addr ${ws}${token}`
-      : `${download} && ./uci_shell init --addr ${ws}${token}`
+  const computeInit = picked
+    ? `${fetchPart}${join}${runPart} init --addr ${ws} \\\n       --mode server \\\n       --engine-path ENGINE_PATH${token}`
     : ''
-  const computeCmd = choice
-    ? platform === 'windows'
-      ? `${download}; .\\uci_shell.exe --addr ${ws} --mode server --engine-path ENGINE_PATH${token}`
-      : `${download} && ./uci_shell --addr ${ws} --mode server --engine-path ENGINE_PATH${token}`
-    : ''
-  const computeInit = choice
-    ? platform === 'windows'
-      ? `${download}; .\\uci_shell.exe init --addr ${ws} --mode server --engine-path ENGINE_PATH${token}`
-      : `${download} && ./uci_shell init --addr ${ws} --mode server --engine-path ENGINE_PATH${token}`
-    : ''
+
+  const hostText = host?.os
+    ? `${platformLabel(host.os)} · ${archLabel(host.os, host.arch)}`
+    : '未能识别当前系统'
+  const selectedIsDetected = !!picked && host?.os === picked.os && host?.arch === picked.arch
 
   const copyLink = (d: DownloadInfo) => {
     copyText(`${location.origin}${appPath(`/downloads/${d.name}`)}`).then((ok) => {
@@ -152,9 +216,9 @@ export default function Guide() {
     <div style={{ display: 'grid', gap: 18 }}>
       <Card
         title="下载 shell"
-        subtitle="一个二进制同时是客户端和算力端，按运行它的系统选一份"
+        subtitle="同一个二进制既是客户端也是算力端，按运行它的系统选一份"
         actions={
-          available.length > 1 ? (
+          available.length ? (
             <Segmented
               value={platform}
               options={available.map((p) => ({ value: p.id, label: p.label }))}
@@ -164,31 +228,129 @@ export default function Guide() {
         }
       >
         {downloads.length ? (
-          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8rem' }}>
-            <tbody>
-              {downloads.map((d) => (
-                <tr key={d.name}>
-                  <td style={{ padding: '7px 0', fontFamily: 'var(--mono)', color: 'var(--ivory-dim)' }}>{d.name}</td>
-                  <td style={{ padding: '7px 12px', color: 'var(--slate)', width: 90 }}>
-                    {platforms.find((p) => p.os === d.os)?.label ?? d.os} · {d.arch}
-                  </td>
-                  <td style={{ padding: '7px 12px', color: 'var(--slate-dim)', width: 90 }}>{sizeText(d.size)}</td>
-                  <td style={{ padding: '7px 0', textAlign: 'right', width: 150 }}>
+          <>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'flex-end',
+                justifyContent: 'space-between',
+                gap: 20,
+                flexWrap: 'wrap',
+                paddingBottom: 18,
+                borderBottom: '1px solid var(--line)',
+              }}
+            >
+              <div>
+                <div
+                  style={{
+                    fontSize: '0.68rem',
+                    letterSpacing: '0.1em',
+                    textTransform: 'uppercase',
+                    color: 'var(--slate)',
+                    marginBottom: 6,
+                  }}
+                >
+                  当前系统
+                </div>
+                <div style={{ fontFamily: 'var(--serif)', fontSize: '1.32rem', fontWeight: 600 }}>{hostText}</div>
+                <div style={{ fontSize: '0.78rem', color: 'var(--slate)', marginTop: 4 }}>
+                  {picked ? (
+                    <>
+                      {selectedIsDetected ? '已为你选中' : '当前选择'} <code style={{ fontFamily: 'var(--mono)' }}>{picked.name}</code>
+                      {' · '}
+                      {sizeText(picked.size)}
+                    </>
+                  ) : (
+                    '这个系统暂时没有对应的构建，可以切换到其他平台看看'
+                  )}
+                </div>
+              </div>
+              {picked && (
+                <a
+                  href={appPath(`/downloads/${picked.name}`)}
+                  download
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    padding: '9px 18px',
+                    borderRadius: 'var(--r-md)',
+                    background: 'var(--brass)',
+                    color: '#1a1408',
+                    fontSize: '0.84rem',
+                    fontWeight: 600,
+                  }}
+                >
+                  下载 {platformLabel(picked.os)} 版
+                </a>
+              )}
+            </div>
+
+            <div style={{ marginTop: 14 }}>
+              {downloads.map((d) => {
+                const active = d.os === platform
+                return (
+                  <div
+                    key={d.name}
+                    onClick={() => setPlatform(d.os as Platform)}
+                    style={{
+                      cursor: 'pointer',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 14,
+                      padding: '9px 10px',
+                      borderRadius: 'var(--r-md)',
+                      background: active ? 'var(--brass-soft)' : 'transparent',
+                    }}
+                  >
+                    <span
+                      style={{
+                        fontFamily: 'var(--mono)',
+                        fontSize: '0.8rem',
+                        color: active ? 'var(--brass-hi)' : 'var(--ivory-dim)',
+                        flex: 1,
+                        minWidth: 0,
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {d.name}
+                    </span>
+                    <span style={{ fontSize: '0.76rem', color: 'var(--slate)', whiteSpace: 'nowrap' }}>
+                      {platformLabel(d.os)} · {archLabel(d.os, d.arch)}
+                    </span>
+                    <span style={{ fontSize: '0.76rem', color: 'var(--slate-dim)', whiteSpace: 'nowrap', width: 64, textAlign: 'right' }}>
+                      {sizeText(d.size)}
+                    </span>
                     <a
                       href={appPath(`/downloads/${d.name}`)}
                       download
-                      style={{ color: 'var(--brass-hi)', marginRight: 14 }}
+                      onClick={(e) => e.stopPropagation()}
+                      style={{ fontSize: '0.76rem', whiteSpace: 'nowrap' }}
                     >
                       下载
                     </a>
-                    <a href="#" onClick={(e) => (e.preventDefault(), copyLink(d))} style={{ color: 'var(--slate)' }}>
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        copyLink(d)
+                      }}
+                      style={{
+                        background: 'transparent',
+                        border: 'none',
+                        color: 'var(--slate)',
+                        fontSize: '0.76rem',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
                       {copiedName === d.name ? '已复制' : '复制链接'}
-                    </a>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+                    </button>
+                  </div>
+                )
+              })}
+            </div>
+          </>
         ) : (
           <p style={{ fontSize: '0.8rem', color: 'var(--slate)' }}>
             网关的 downloads 目录里还没有 shell 二进制。把 <code style={{ fontFamily: 'var(--mono)' }}>uci_shell-linux-amd64</code>{' '}
@@ -200,12 +362,11 @@ export default function Guide() {
       <Card title="客户端 shell" subtitle="棋类 GUI 把它当普通引擎加载；它把 stdio-uci 母口给 GUI，用 ws-ucinet 公口拨向网关">
         {clientCmd ? (
           <>
-            <Command label="一条命令：下载并启动" text={clientCmd} tone="brass" />
-            <Command label="一条命令：下载并写入 init 配置（GUI 不能传参数时）" text={clientInit} />
-            <Command label="已经下载好时，直接运行" text={`./uci_shell --addr ${ws}${token}`} />
-            <p style={{ fontSize: '0.74rem', color: 'var(--slate)', marginTop: 10 }}>
-              init 把地址和令牌写入二进制同级的 <code style={{ fontFamily: 'var(--mono)' }}>shell.toml</code>，之后在 GUI 里直接选择
-              uci_shell 即可，启动时自动读取。
+            <Command step="1" label="下载并启动" text={clientCmd} tone="brass" />
+            <Command step="2" label="GUI 不能传参数时：只写 init 配置，之后在 GUI 里直接选它" text={clientInit} />
+            <p style={{ fontSize: '0.74rem', color: 'var(--slate)', marginTop: 12 }}>
+              init 把地址和令牌写入二进制同级的 <code style={{ fontFamily: 'var(--mono)' }}>shell.toml</code>，启动时自动读取。
+              已经下载好时，第二步之后直接运行 <code style={{ fontFamily: 'var(--mono)' }}>{runPart} --addr {ws}</code> 即可。
             </p>
           </>
         ) : (
@@ -216,15 +377,11 @@ export default function Guide() {
       <Card title="算力端 shell" subtitle="把这台机器的引擎变成网关的算力；它用 ws-ucinet 母口拨向网关，用 stdio-uci 公口拉起引擎">
         {computeCmd ? (
           <>
-            <Command label="一条命令：下载并启动" text={computeCmd} tone="brass" />
-            <Command label="一条命令：下载并写入 init 配置" text={computeInit} />
-            <Command
-              label="已经下载好时，直接运行"
-              text={`./uci_shell --addr ${ws} --mode server --engine-path ENGINE_PATH${token}`}
-            />
-            <p style={{ fontSize: '0.74rem', color: 'var(--slate)', marginTop: 10 }}>
-              一个 <code style={{ fontFamily: 'var(--mono)' }}>--slots</code> 链接对应一个并发会话；引擎在网关第一次发命令时才拉起，
-              空闲链接不占资源。把 <code style={{ fontFamily: 'var(--mono)' }}>ENGINE_PATH</code> 换成这台机器上的 UCI 引擎。
+            <Command step="1" label="下载并启动" text={computeCmd} tone="brass" />
+            <Command step="2" label="写入 init 配置，之后不带参数启动也会用它" text={computeInit} />
+            <p style={{ fontSize: '0.74rem', color: 'var(--slate)', marginTop: 12 }}>
+              把 <code style={{ fontFamily: 'var(--mono)' }}>ENGINE_PATH</code> 换成这台机器上的 UCI 引擎。
+              一个 <code style={{ fontFamily: 'var(--mono)' }}>--slots</code> 链接对应一个并发会话；引擎在网关第一次发命令时才拉起。
             </p>
           </>
         ) : (

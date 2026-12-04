@@ -393,6 +393,8 @@ export function Segmented({
 }) {
   return (
     <div
+      role="group"
+      aria-label="选项"
       style={{
         display: 'inline-flex',
         background: 'var(--ink-0)',
@@ -408,6 +410,7 @@ export function Segmented({
           <button
             key={o.value}
             type="button"
+            aria-pressed={active}
             onClick={() => onChange(o.value)}
             style={{
               padding: '5px 11px',
