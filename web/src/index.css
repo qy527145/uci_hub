@@ -57,7 +57,12 @@ body {
   text-rendering: optimizeLegibility;
 }
 
-::selection { background: var(--brass-soft); color: var(--brass-hi); }
+/* Selection reads as inverted brass, like a terminal highlight. A low-alpha
+   brass tint vanished against the ink canvas, so copying a command meant
+   squinting at a block that barely changed shade. Forcing the foreground to
+   ink keeps monospace text legible on the bright fill, including the
+   brass-coloured command blocks. */
+::selection { background: var(--brass); color: var(--ink-0); }
 
 button { font: inherit; color: inherit; cursor: pointer; }
 input, select, textarea { font: inherit; color: inherit; }
