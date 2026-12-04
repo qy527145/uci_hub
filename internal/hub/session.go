@@ -1,4 +1,4 @@
-package gateway
+package hub
 
 import (
 	"sync"
@@ -41,7 +41,7 @@ func newSession(srv *Server, l *link.Link) *session {
 func (g *Server) serveConsumer(l *link.Link) {
 	s := newSession(g, l)
 	g.register(s)
-	g.log.Debug("gateway: consumer attached", "session", s.id, "peer", l.PeerAgent())
+	g.log.Debug("hub: consumer attached", "session", s.id, "peer", l.PeerAgent())
 
 	// Bind now rather than on the first command: spawning an engine means
 	// loading NNUE, allocating Hash and sizing threads, and doing that lazily
@@ -179,6 +179,6 @@ func (s *session) close() {
 		}
 		_ = s.l.Close()
 		s.srv.remove(s)
-		s.srv.log.Debug("gateway: consumer detached", "session", s.id)
+		s.srv.log.Debug("hub: consumer detached", "session", s.id)
 	})
 }

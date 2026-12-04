@@ -1,8 +1,8 @@
 // Command uci_cli is the adapter binary. It has two ports it can serve and
 // two it can plug into, and --mode picks the pair:
 //
-//	--mode client (default)   stdio-uci 母口 for a GUI   +  ws-ucinet 公口 → gateway
-//	--mode server             stdio-uci 公口 → engine    +  ws-ucinet 母口 → gateway
+//	--mode client (default)   stdio-uci 母口 for a GUI   +  ws-ucinet 公口 → hub
+//	--mode server             stdio-uci 公口 → engine    +  ws-ucinet 母口 → hub
 //
 // Chess GUIs usually cannot pass command-line arguments, so the shell also
 // reads shell.toml written by `uci_cli init`:
@@ -63,32 +63,32 @@ USAGE
 MODES
   client (default)
       A chess GUI loads this binary as an ordinary engine. The shell presents
-      the stdio-uci socket (母口) to the GUI and dials the gateway with the
+      the stdio-uci socket (母口) to the GUI and dials the hub with the
       ws-ucinet plug (公口).
 
-          GUI  --stdio-uci-->  uci_cli  --ws-ucinet-->  gateway
+          GUI  --stdio-uci-->  uci_cli  --ws-ucinet-->  hub
 
   server
-      This machine offers compute to a gateway. The shell dials out with the
+      This machine offers compute to a hub. The shell dials out with the
       ws-ucinet socket (母口) and spawns the local engine through the stdio-uci
       plug (公口). One parked link = one concurrent session.
 
-          engine  <--stdio-uci--  uci_cli  --ws-ucinet-->  gateway
+          engine  <--stdio-uci--  uci_cli  --ws-ucinet-->  hub
 
       The engine is spawned on the first command that session receives, so an
       idle link costs nothing. Server mode requires --engine-path.
 
 OPTIONS
   --addr URL
-      Gateway address. Accepts ws://host:port/path, wss://host:port/path, or a
+      Hub address. Accepts ws://host:port/path, wss://host:port/path, or a
       bare host:port (ws:// and /uci_net are assumed). A path already present
       is kept, including a reverse-proxy mount prefix such as /uci_hub.
       Fallback: $UCI_HUB_ADDR, then shell.toml. Required in both modes.
       Default: none
 
   --token TOKEN
-      Shared token for ws-ucinet authentication. Must match the gateway's
-      token; empty means the gateway expects none.
+      Shared token for ws-ucinet authentication. Must match the hub's
+      token; empty means the hub expects none.
       Default: empty ($UCI_HUB_TOKEN, then shell.toml)
 
   --mode client|server
@@ -98,7 +98,7 @@ OPTIONS
   --max-sessions N
       Server mode only. Concurrent sessions this machine offers: the shell
       keeps N provider links parked, and each link serves one engine process
-      at a time. The gateway schedules up to this many sessions onto the node.
+      at a time. The hub schedules up to this many sessions onto the node.
       Values <= 0 fall back to 1.
       Default: 1
 
@@ -114,9 +114,9 @@ OPTIONS
 
   --node-id ID
       Server mode only. Stable identity for this machine. All links with the
-      same id aggregate into one compute node on the gateway, so a reconnect
+      same id aggregate into one compute node on the hub, so a reconnect
       keeps the operator's enable/disable choice. When empty it is derived
-      from hostname + gateway address + engine path.
+      from hostname + hub address + engine path.
       Default: derived
 
   --ping-interval DUR
@@ -126,12 +126,12 @@ OPTIONS
 
   --idle-timeout DUR
       How long a link may stay silent before this process treats it as dead
-      and reconnects. The gateway applies its own timeout to the links it
+      and reconnects. The hub applies its own timeout to the links it
       accepts, independently of this value.
       Default: 90s
 
   --insecure
-      wss:// only. Skip certificate verification. Intended for a gateway
+      wss:// only. Skip certificate verification. Intended for a hub
       behind a reverse proxy with a self-signed certificate.
       Default: off
 
@@ -152,7 +152,7 @@ OPTIONS
 ENVIRONMENT
   UCI_HUB_ADDR       fallback for --addr
   UCI_HUB_TOKEN      fallback for --token
-  UCI_HUB_CONFIG     fallback for --config when it is not passed
+  UCI_CLI_CONFIG     fallback for --config when it is not passed
 
 FILES
   shell.toml         Written by "uci_cli init" (mode 0600) next to the
@@ -161,7 +161,7 @@ FILES
                      that cannot pass arguments is configured.
 
 EXAMPLES
-  # Client: let a GUI use the shell as an engine, talking to a local gateway
+  # Client: let a GUI use the shell as an engine, talking to a local hub
   uci_cli --addr ws://127.0.0.1:11717/uci_net
 
   # Client, one-time setup for a GUI that cannot pass flags
@@ -174,7 +174,7 @@ EXAMPLES
           --engine-path /usr/local/bin/pikafish \
           --max-sessions 4
 
-  # Compute behind a gateway that uses a self-signed TLS certificate
+  # Compute behind a hub that uses a self-signed TLS certificate
   uci_cli --addr wss://hub.example.com/uci_hub/uci_net \
           --mode server --engine-path /usr/local/bin/pikafish \
           --insecure
@@ -190,7 +190,7 @@ EXAMPLES
 func runShell(args []string, log *slog.Logger) {
 	fs := flag.NewFlagSet("uci_cli", flag.ExitOnError)
 	configPath := fs.String("config", "", "path to shell.toml (default: beside the binary)")
-	addr := fs.String("addr", "", "gateway address, e.g. ws://host:11717/uci_net")
+	addr := fs.String("addr", "", "hub address, e.g. ws://host:11717/uci_net")
 	token := fs.String("token", "", "shared token")
 	mode := fs.String("mode", "", "client (default) or server")
 	maxSessions := fs.Int("max-sessions", 0, "server mode: concurrent sessions this machine offers (default 1)")
@@ -271,7 +271,7 @@ func runShell(args []string, log *slog.Logger) {
 func runInit(args []string) {
 	fs := flag.NewFlagSet("uci_cli init", flag.ExitOnError)
 	configPath := fs.String("config", "", "path to write (default: beside the binary)")
-	addr := fs.String("addr", "", "gateway address, host:port or ws://host:port")
+	addr := fs.String("addr", "", "hub address, host:port or ws://host:port")
 	token := fs.String("token", "", "shared token")
 	mode := fs.String("mode", "", "client (default) or server")
 	maxSessions := fs.Int("max-sessions", 0, "server mode: concurrent sessions this machine offers")

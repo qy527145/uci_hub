@@ -1,6 +1,6 @@
 // Package envkv parses the KEY=VALUE environment entries shared by the shell
-// and the gateway: the -e flag, the [env] table of the shell config, and the
-// env list of [engine] in the gateway config.
+// and the hub: the -e flag, the [env] table of the shell config, and the
+// env list of [engine] in the hub config.
 //
 // Two spellings are accepted. A bare value without '=' takes the name from the
 // parent environment (e="HTTP_PROXY" copies $HTTP_PROXY); an explicit KEY=VALUE

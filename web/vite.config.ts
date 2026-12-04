@@ -2,11 +2,11 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import { viteSingleFile } from 'vite-plugin-singlefile'
 
-// `bun run dev` starts Vite with HMR; API + WS calls proxy to the Go gateway.
+// `bun run dev` starts Vite with HMR; API + WS calls proxy to the Go hub.
 export default defineConfig({
   plugins: [react(), viteSingleFile()],
   build: {
-    outDir: '../internal/gateway/webdist',
+    outDir: '../internal/hub/webdist',
     emptyOutDir: true,
     assetsInlineLimit: 100_000_000,
     rollupOptions: { output: { inlineDynamicImports: true } },

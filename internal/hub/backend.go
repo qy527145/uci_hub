@@ -1,4 +1,4 @@
-package gateway
+package hub
 
 import (
 	"sync"
@@ -7,7 +7,7 @@ import (
 	"uci_hub/internal/link"
 )
 
-// backend is one bound engine session: something the Gateway can write UCI
+// backend is one bound engine session: something the Hub can write UCI
 // commands to and read output lines from. A local process and an adopted
 // provider link look identical from here.
 type backend struct {

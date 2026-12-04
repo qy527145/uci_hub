@@ -9,8 +9,8 @@
 #     sh scripts/install-compute.sh
 #
 # Placeholders:
-#   GW_URL         gateway ws endpoint (required)
-#   TOKEN          shared token, when the gateway has one
+#   GW_URL         hub ws endpoint (required)
+#   TOKEN          shared token, when the hub has one
 #   SHELL_BIN      local uci_cli binary (skips download)
 #   SHELL_URL      download URL for uci_cli
 #   ENGINE_URL     download URL for the engine binary

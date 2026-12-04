@@ -119,6 +119,6 @@ GW_B 用 --engine-path 拉起 ./uci_cli --mode client --addr ws://GW_A/uci_net
 ## 6. 代价（已接受）
 
 - **断线即新会话**：长思考期间断网，答案会丢；GUI 重连后重发局面即可。换来的是两边都没有会话状态机。
-- **stdio 接缝丢元数据**：`gateway --stdio--> shell` 这一段只有 UCI 行，ws-ucinet 的 session_id / 身份过不了这道缝。级联逐跳独立，这本来就是设计。
+- **stdio 接缝丢元数据**：`hub --stdio--> uci_cli` 这一段只有 UCI 行，ws-ucinet 的 session_id / 身份过不了这道缝。级联逐跳独立，这本来就是设计。
 - **一条会话一条链接**：没用多路复用。对弈负载（会话少、长命、流量低）足够。
 - **网关只监听**：多网关拓扑必须借助 shell 当引擎位。端口模型因此保持单一，代价是多一个进程。

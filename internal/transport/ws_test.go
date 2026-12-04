@@ -82,7 +82,7 @@ func TestDialFailure(t *testing.T) {
 }
 
 // TestDialLoopbackIgnoresProxy proves the proxy env cannot capture a link to a
-// gateway on this machine: with a dead http_proxy set, a loopback dial must
+// hub on this machine: with a dead http_proxy set, a loopback dial must
 // still reach the local WS server rather than fail through the proxy.
 func TestDialLoopbackIgnoresProxy(t *testing.T) {
 	t.Setenv("http_proxy", "http://127.0.0.1:1")

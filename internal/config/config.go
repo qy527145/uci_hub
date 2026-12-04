@@ -1,5 +1,5 @@
 // Package config loads and writes the two TOML files: shell.toml for the
-// adapter and gateway.toml for the hub. TOML durations are strings ("20s");
+// adapter and hub.toml for the hub. TOML durations are strings ("20s");
 // the runtime configs use time.Duration.
 package config
 
@@ -14,7 +14,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 
-	"uci_hub/internal/gateway"
+	"uci_hub/internal/hub"
 	"uci_hub/internal/shell"
 )
 
@@ -39,7 +39,7 @@ type shellEngineFile struct {
 	Options map[string]string `toml:"options"`
 }
 
-type gatewayEngineFile struct {
+type hubEngineFile struct {
 	ID          string            `toml:"id"`
 	Name        string            `toml:"name"`
 	Path        string            `toml:"path"`
@@ -50,11 +50,11 @@ type gatewayEngineFile struct {
 	Disabled    bool              `toml:"disabled"`
 }
 
-type gatewayFile struct {
-	Listen     string              `toml:"listen"`
-	Token      string              `toml:"token"`
-	AdminToken string              `toml:"admin_token,omitempty"`
-	Engines    []gatewayEngineFile `toml:"engines"`
+type hubFile struct {
+	Listen     string          `toml:"listen"`
+	Token      string          `toml:"token"`
+	AdminToken string          `toml:"admin_token,omitempty"`
+	Engines    []hubEngineFile `toml:"engines"`
 }
 
 // envMapToEntries flattens a TOML table into sorted KEY=VALUE entries.
@@ -138,13 +138,13 @@ func LoadShell(path string) (shell.Config, error) {
 	return cfg, nil
 }
 
-// LoadGateway loads gateway.toml. An empty path returns defaults.
-func LoadGateway(path string) (gateway.Config, error) {
-	cfg := gateway.DefaultConfig()
+// LoadHub loads hub.toml. An empty path returns defaults.
+func LoadHub(path string) (hub.Config, error) {
+	cfg := hub.DefaultConfig()
 	if path == "" {
 		return cfg, nil
 	}
-	var f gatewayFile
+	var f hubFile
 	if _, err := toml.DecodeFile(path, &f); err != nil {
 		return cfg, fmt.Errorf("config: %w", err)
 	}
@@ -153,9 +153,9 @@ func LoadGateway(path string) (gateway.Config, error) {
 	}
 	cfg.Token = f.Token
 	cfg.AdminToken = f.AdminToken
-	cfg.Engines = make([]gateway.EngineConfig, 0, len(f.Engines))
+	cfg.Engines = make([]hub.EngineConfig, 0, len(f.Engines))
 	for _, e := range f.Engines {
-		cfg.Engines = append(cfg.Engines, gateway.EngineConfig{
+		cfg.Engines = append(cfg.Engines, hub.EngineConfig{
 			ID:          e.ID,
 			Name:        e.Name,
 			Path:        e.Path,
@@ -216,19 +216,19 @@ func defaultConfigPath(name string) (string, error) {
 // DefaultShellConfigPath is where `uci_cli init` writes shell.toml.
 func DefaultShellConfigPath() (string, error) { return defaultConfigPath("shell.toml") }
 
-// DefaultGatewayConfigPath is where `uci_hub init` writes gateway.toml.
-func DefaultGatewayConfigPath() (string, error) { return defaultConfigPath("gateway.toml") }
+// DefaultHubConfigPath is where `uci_hub init` writes hub.toml.
+func DefaultHubConfigPath() (string, error) { return defaultConfigPath("hub.toml") }
 
 // ResolveShellConfig picks which config file LoadShell should read:
 //  1. an explicit --config path,
-//  2. $UCI_HUB_CONFIG if set,
+//  2. $UCI_CLI_CONFIG if set,
 //  3. shell.toml beside the binary, if it exists,
 //  4. "" (defaults only).
 func ResolveShellConfig(explicit string) string {
 	if explicit != "" {
 		return explicit
 	}
-	if env := os.Getenv("UCI_HUB_CONFIG"); env != "" {
+	if env := os.Getenv("UCI_CLI_CONFIG"); env != "" {
 		return env
 	}
 	if def, err := DefaultShellConfigPath(); err == nil && fileExists(def) {
@@ -237,19 +237,19 @@ func ResolveShellConfig(explicit string) string {
 	return ""
 }
 
-// ResolveGatewayConfig picks which config file LoadGateway should read:
+// ResolveHubConfig picks which config file LoadHub should read:
 //  1. an explicit --config path,
-//  2. $UCI_HUB_GATEWAY_CONFIG if set,
-//  3. gateway.toml beside the binary, if it exists,
+//  2. $UCI_HUB_CONFIG if set,
+//  3. hub.toml beside the binary, if it exists,
 //  4. "" (defaults only).
-func ResolveGatewayConfig(explicit string) string {
+func ResolveHubConfig(explicit string) string {
 	if explicit != "" {
 		return explicit
 	}
-	if env := os.Getenv("UCI_HUB_GATEWAY_CONFIG"); env != "" {
+	if env := os.Getenv("UCI_HUB_CONFIG"); env != "" {
 		return env
 	}
-	if def, err := DefaultGatewayConfigPath(); err == nil && fileExists(def) {
+	if def, err := DefaultHubConfigPath(); err == nil && fileExists(def) {
 		return def
 	}
 	return ""
@@ -287,14 +287,14 @@ func WriteShellConfig(path string, cfg shell.Config) error {
 	return writeTOML(path, file, "shell")
 }
 
-// WriteGatewayConfig writes cfg to path as TOML (0600 — it may hold tokens).
-func WriteGatewayConfig(path string, cfg gateway.Config) error {
+// WriteHubConfig writes cfg to path as TOML (0600 — it may hold tokens).
+func WriteHubConfig(path string, cfg hub.Config) error {
 	if path == "" {
-		return fmt.Errorf("config: empty gateway config path")
+		return fmt.Errorf("config: empty hub config path")
 	}
-	file := gatewayFile{Listen: cfg.Listen, Token: cfg.Token, AdminToken: cfg.AdminToken}
+	file := hubFile{Listen: cfg.Listen, Token: cfg.Token, AdminToken: cfg.AdminToken}
 	for _, e := range cfg.Engines {
-		file.Engines = append(file.Engines, gatewayEngineFile{
+		file.Engines = append(file.Engines, hubEngineFile{
 			ID:          e.ID,
 			Name:        e.Name,
 			Path:        e.Path,
@@ -305,7 +305,7 @@ func WriteGatewayConfig(path string, cfg gateway.Config) error {
 			Disabled:    e.Disabled,
 		})
 	}
-	return writeTOML(path, file, "gateway")
+	return writeTOML(path, file, "hub")
 }
 
 func writeTOML(path string, v any, kind string) error {
@@ -325,14 +325,14 @@ func writeTOML(path string, v any, kind string) error {
 }
 
 // DefaultStatePath derives the admin state file from the config path so several
-// Gateways can share a directory without clobbering each other.
+// Hubs can share a directory without clobbering each other.
 func DefaultStatePath(configPath string) string {
 	if configPath == "" {
-		return "gateway-state.json"
+		return "hub-state.json"
 	}
 	base := strings.TrimSuffix(filepath.Base(configPath), filepath.Ext(configPath))
 	if base == "" {
-		base = "gateway"
+		base = "hub"
 	}
 	return filepath.Join(filepath.Dir(configPath), base+"-state.json")
 }

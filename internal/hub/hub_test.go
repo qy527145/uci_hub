@@ -1,4 +1,4 @@
-package gateway_test
+package hub_test
 
 import (
 	"context"
@@ -11,14 +11,14 @@ import (
 	"testing"
 	"time"
 
-	"uci_hub/internal/gateway"
+	"uci_hub/internal/hub"
 	"uci_hub/internal/link"
 	"uci_hub/internal/protocol"
 	"uci_hub/internal/testutil"
 	"uci_hub/internal/transport"
 )
 
-// dialConsumer plugs a consumer port into the gateway.
+// dialConsumer plugs a consumer port into the hub.
 func dialConsumer(t *testing.T, addr string) *link.Link {
 	t.Helper()
 	l, err := link.Dial(context.Background(), transport.WS{},
@@ -81,20 +81,20 @@ func expectLine(t *testing.T, ch <-chan string, d time.Duration, match func(stri
 	return line[len(line)-1]
 }
 
-// startEngineGateway starts a Gateway that spawns the fake engine locally.
-func startEngineGateway(t *testing.T, enginePath string, max int) (string, func()) {
+// startEngineHub starts a Hub that spawns the fake engine locally.
+func startEngineHub(t *testing.T, enginePath string, max int) (string, func()) {
 	t.Helper()
-	cfg := gateway.DefaultConfig()
-	cfg.Engines = []gateway.EngineConfig{{
+	cfg := hub.DefaultConfig()
+	cfg.Engines = []hub.EngineConfig{{
 		Path:         enginePath,
 		MaxSessions:  max,
 		ReadyTimeout: 5 * time.Second,
 	}}
-	return testutil.StartGateway(t, cfg)
+	return testutil.StartHub(t, cfg)
 }
 
 func TestLocalEnginePassesThrough(t *testing.T) {
-	addr, stop := startEngineGateway(t, testutil.FakeEngine(t), 4)
+	addr, stop := startEngineHub(t, testutil.FakeEngine(t), 4)
 	defer stop()
 
 	l := dialConsumer(t, addr)
@@ -120,7 +120,7 @@ func TestLocalEnginePassesThrough(t *testing.T) {
 }
 
 func TestEngineStderrReachesClient(t *testing.T) {
-	addr, stop := startEngineGateway(t, testutil.FakeEngine(t), 4)
+	addr, stop := startEngineHub(t, testutil.FakeEngine(t), 4)
 	defer stop()
 
 	l := dialConsumer(t, addr)
@@ -136,7 +136,7 @@ func TestEngineStderrReachesClient(t *testing.T) {
 }
 
 func TestNoComputeIsReported(t *testing.T) {
-	addr, stop := testutil.StartGateway(t, gateway.DefaultConfig())
+	addr, stop := testutil.StartHub(t, hub.DefaultConfig())
 	defer stop()
 
 	l := dialConsumer(t, addr)
@@ -152,7 +152,7 @@ func TestNoComputeIsReported(t *testing.T) {
 }
 
 func TestProviderSlotServesSession(t *testing.T) {
-	addr, stop := testutil.StartGateway(t, gateway.DefaultConfig())
+	addr, stop := testutil.StartHub(t, hub.DefaultConfig())
 	defer stop()
 
 	node := "compute-1"
@@ -195,7 +195,7 @@ func TestProviderSlotServesSession(t *testing.T) {
 }
 
 func TestProviderDisconnectEndsSession(t *testing.T) {
-	addr, stop := testutil.StartGateway(t, gateway.DefaultConfig())
+	addr, stop := testutil.StartHub(t, hub.DefaultConfig())
 	defer stop()
 
 	prov := dialProvider(t, addr, "doomed", 1, func(line string) []string {
@@ -232,12 +232,12 @@ func TestProviderDisconnectEndsSession(t *testing.T) {
 }
 
 func TestAdminEngineAndProviderState(t *testing.T) {
-	statePath := filepath.Join(t.TempDir(), "gateway-state.json")
+	statePath := filepath.Join(t.TempDir(), "hub-state.json")
 	enginePath := testutil.FakeEngine(t)
 
-	server, addr, stop := testutil.StartGatewayServer(t, gateway.DefaultConfig(), statePath)
-	var persisted gateway.Config
-	server.SetPersist(func(c gateway.Config) { persisted = c })
+	server, addr, stop := testutil.StartHubServer(t, hub.DefaultConfig(), statePath)
+	var persisted hub.Config
+	server.SetPersist(func(c hub.Config) { persisted = c })
 	if statusOf(t, addr).Addr == "" {
 		t.Fatal("status has no address")
 	}
@@ -257,7 +257,7 @@ func TestAdminEngineAndProviderState(t *testing.T) {
 		t.Fatalf("engine source = %+v", got.Sources)
 	}
 	// The console edit is written back through the persist callback, which is
-	// what main wires to config.WriteGatewayConfig.
+	// what main wires to config.WriteHubConfig.
 	if len(persisted.Engines) != 1 || persisted.Engines[0].Path != enginePath || persisted.Engines[0].MaxSessions != 2 {
 		t.Fatalf("persisted engines = %+v", persisted.Engines)
 	}
@@ -269,7 +269,7 @@ func TestAdminEngineAndProviderState(t *testing.T) {
 
 func TestProviderTogglePersists(t *testing.T) {
 	statePath := filepath.Join(t.TempDir(), "state.json")
-	addr, stop := testutil.StartGatewayWithState(t, gateway.DefaultConfig(), statePath)
+	addr, stop := testutil.StartHubWithState(t, hub.DefaultConfig(), statePath)
 	defer stop()
 
 	dialProvider(t, addr, "node-a", 1, nil)
@@ -306,14 +306,14 @@ func TestProviderTogglePersists(t *testing.T) {
 	}
 }
 
-func statusOf(t *testing.T, addr string) gateway.StatusSnapshot {
+func statusOf(t *testing.T, addr string) hub.StatusSnapshot {
 	t.Helper()
 	resp, err := http.Get("http://" + addr + "/api/status")
 	if err != nil {
 		t.Fatalf("GET status: %v", err)
 	}
 	defer resp.Body.Close()
-	var snap gateway.StatusSnapshot
+	var snap hub.StatusSnapshot
 	if err := json.NewDecoder(resp.Body).Decode(&snap); err != nil {
 		t.Fatalf("decode status: %v", err)
 	}
@@ -323,12 +323,12 @@ func statusOf(t *testing.T, addr string) gateway.StatusSnapshot {
 func TestMultipleEnginesAndToggles(t *testing.T) {
 	engineA := testutil.FakeEngine(t)
 	engineB := testutil.FakeEngine(t)
-	cfg := gateway.DefaultConfig()
-	cfg.Engines = []gateway.EngineConfig{
+	cfg := hub.DefaultConfig()
+	cfg.Engines = []hub.EngineConfig{
 		{ID: "alpha", Path: engineA, MaxSessions: 1, ReadyTimeout: 5 * time.Second},
 		{ID: "beta", Path: engineB, MaxSessions: 1, ReadyTimeout: 5 * time.Second},
 	}
-	addr, stop := testutil.StartGateway(t, cfg)
+	addr, stop := testutil.StartHub(t, cfg)
 	defer stop()
 
 	// Two consumers fill the two engines, one each.
@@ -394,7 +394,7 @@ func TestMultipleEnginesAndToggles(t *testing.T) {
 }
 
 func TestEngineListRejectsMissingBinary(t *testing.T) {
-	addr, stop := testutil.StartGateway(t, gateway.DefaultConfig())
+	addr, stop := testutil.StartHub(t, hub.DefaultConfig())
 	defer stop()
 
 	req, _ := http.NewRequest(http.MethodPut, "http://"+addr+"/api/engines",
@@ -424,9 +424,9 @@ func putEngines(t *testing.T, addr, body string) {
 }
 
 func TestAdminTokenGuardsAdminSurface(t *testing.T) {
-	cfg := gateway.DefaultConfig()
+	cfg := hub.DefaultConfig()
 	cfg.AdminToken = "s3cret"
-	addr, stop := testutil.StartGateway(t, cfg)
+	addr, stop := testutil.StartHub(t, cfg)
 	defer stop()
 
 	// Public views stay open.

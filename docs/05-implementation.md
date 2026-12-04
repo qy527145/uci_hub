@@ -14,8 +14,8 @@ internal/transport/     WebSocket Conn / Listener（唯一的传输实现）
 internal/engine/        引擎子进程；StartSession 应用 setoption、等 readyok、合并 stderr
 internal/uci/           UCI 行分类、setoption 解析、bestmove/info/readyok 识别
 internal/envkv/         -e KEY=VALUE 与 [engine] env 的解析
-internal/config/        shell.toml / gateway.toml 的读写与路径解析
-internal/gateway/       服务端：会话、本地引擎、算力槽位、管理 API、控制台
+internal/config/        shell.toml / hub.toml 的读写与路径解析
+internal/hub/           服务端：会话、本地引擎、算力槽位、管理 API、控制台
 internal/shell/         适配器：client 模式（stdio↔ws）、server 模式（ws↔engine）
 internal/testutil/      测试夹具：假引擎、启动网关、读行
 web/                    React 控制台（Vite 单文件构建，嵌入二进制）
@@ -43,7 +43,7 @@ l.Ping() / Done() / Close() / Kill()
 
 握手两端共用一套读循环；`Dial` 负责发 `PING`，`Accept` 启动空闲计时器。谁用哪个通道由调用方按端口角色决定。
 
-### gateway.Server
+### hub.Server
 
 ```
 sessions map[id]*session      客户端会话
@@ -54,7 +54,7 @@ loads map[engineID]int        每个引擎已用会话数
 
 一次绑定（`Server.bind`）：先在启用中、未满、负载最低的本地引擎上 spawn 进程（失败换下一个），再按节点 ID 稳定顺序取一个 parked 链接；都失败则返回 `errNoCompute`。会话会保留这个错误，仅发一次 `info string`。
 
-### gateway.session
+### hub.session
 
 一个客户端连接。`serveConsumer` 读 `l.Commands()`；`ensure()` 惰性绑定一次并启动 `pump` 把引擎输出写回 `l.SendOutput`。绑定在会话建立时就发起（`go s.ensure()`），避免把引擎启动时间压到第一条命令。
 
@@ -95,7 +95,7 @@ loads map[engineID]int        每个引擎已用会话数
 | `transport` | WS 往返、拨号失败、回环地址绕过代理、路径前缀 |
 | `config` | 两种 TOML 读取、往返、server 模式校验、路径查找顺序 |
 | `engine` / `uci` / `envkv` | 引擎进程、行分类、环境变量 |
-| `gateway` | 本地引擎透传、stderr 转发、无算力提示、多引擎按负载分配与启停、算力槽位、算力掉线、管理 API + 状态持久化、算力节点启停持久化 |
+| `hub` | 本地引擎透传、stderr 转发、无算力提示、多引擎按负载分配与启停、算力槽位、算力掉线、管理 API + 状态持久化、算力节点启停持久化 |
 | `shell` | client 端到端、server 端到端（无本地引擎的网关）、断线兜底、脚本 quit 排空、bench stderr |
 
 `go test -race ./...` 全绿。

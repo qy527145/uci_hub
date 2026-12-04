@@ -1,11 +1,11 @@
 // Package shell implements the adapter binary. It has two ports it can serve
 // and two it can plug into, and --mode picks the pair:
 //
-//	client (default)   stdio-uci 母口 ← GUI        ws-ucinet 公口 → gateway
-//	server             stdio-uci 公口 → engine     ws-ucinet 母口 → gateway
+//	client (default)   stdio-uci 母口 ← GUI        ws-ucinet 公口 → hub
+//	server             stdio-uci 公口 → engine     ws-ucinet 母口 → hub
 //
 // In client mode a chess GUI loads the shell like an ordinary engine. In server
-// mode the shell turns a local engine into compute for a gateway, dialing out so
+// mode the shell turns a local engine into compute for a hub, dialing out so
 // the machine can sit behind NAT.
 package shell
 
@@ -53,7 +53,7 @@ type Config struct {
 	// MaxSessions is how many concurrent sessions a server-mode shell offers.
 	// It keeps that many provider links open, one engine session per link.
 	MaxSessions int
-	// NodeID identifies this machine to the gateway across reconnects. Empty
+	// NodeID identifies this machine to the hub across reconnects. Empty
 	// derives a stable value from the address and the engine path.
 	NodeID string
 
@@ -67,7 +67,7 @@ type Config struct {
 	Env []string
 
 	// Insecure skips TLS verification for wss:// addresses. Intended for a
-	// gateway behind a reverse proxy with a self-signed certificate.
+	// hub behind a reverse proxy with a self-signed certificate.
 	Insecure bool
 	// CAFile adds a PEM bundle to the trust store for wss:// dials.
 	CAFile string
@@ -641,7 +641,7 @@ func (r *clientRunner) noteConnectError(err error) {
 		msg += " — " + hint
 	}
 	fmt.Fprintf(r.errOut, "uci_hub: cannot reach %s: %s\n", r.cfg.Addr, msg)
-	r.out.line("info string uci_hub: gateway unreachable (" + msg + ")")
+	r.out.line("info string uci_hub: hub unreachable (" + msg + ")")
 }
 
 // dialHint turns the two failure modes that look like "the engine is silent"
@@ -658,8 +658,8 @@ func dialHint(errMsg string) string {
 
 // --- server mode ------------------------------------------------------------
 
-// runServer keeps cfg.MaxSessions provider links open to the gateway. Each link is
-// one engine session; the engine is spawned when the gateway sends its first
+// runServer keeps cfg.MaxSessions provider links open to the hub. Each link is
+// one engine session; the engine is spawned when the hub sends its first
 // command, so idle sessions cost nothing.
 func runServer(ctx context.Context, cfg Config, stderr io.Writer) error {
 	unit := "sessions"

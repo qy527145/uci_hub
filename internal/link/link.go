@@ -389,7 +389,7 @@ func (l *Link) keepalive(every time.Duration) {
 }
 
 // watchIdle closes a link whose peer has gone quiet. The accepting end does not
-// ping; it relies on the dialer's keepalive, and on the Gateway pinging parked
+// ping; it relies on the dialer's keepalive, and on the Hub pinging parked
 // provider slots itself.
 func (l *Link) watchIdle(idle time.Duration) {
 	ticker := time.NewTicker(idle / 3)

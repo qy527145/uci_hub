@@ -1,12 +1,12 @@
 #!/bin/sh
-# install-gateway.sh — install the hub on this machine.
+# install-hub.sh — install the hub on this machine.
 #
 #   LISTEN=0.0.0.0:11717 TOKEN=secret ENGINE_PATH=/opt/pikafish \
-#     sh scripts/install-gateway.sh
+#     sh scripts/install-hub.sh
 #
-# Placeholders, all optional except GATEWAY_BIN/GATEWAY_URL:
-#   GATEWAY_BIN    local uci_hub binary (skips download)
-#   GATEWAY_URL    download URL for uci_hub
+# Placeholders, all optional except HUB_BIN/HUB_URL:
+#   HUB_BIN    local uci_hub binary (skips download)
+#   HUB_URL    download URL for uci_hub
 #   LISTEN         listen address (default 0.0.0.0:11717)
 #   TOKEN          shared token for ws-ucinet peers and the admin API
 #   ENGINE_PATH    local UCI engine (omit for a pure scheduler)
@@ -16,8 +16,8 @@
 
 set -eu
 
-GATEWAY_BIN="${GATEWAY_BIN:-}"
-GATEWAY_URL="${GATEWAY_URL:-}"
+HUB_BIN="${HUB_BIN:-}"
+HUB_URL="${HUB_URL:-}"
 LISTEN="${LISTEN:-0.0.0.0:11717}"
 TOKEN="${TOKEN:-}"
 ENGINE_PATH="${ENGINE_PATH:-}"
@@ -37,17 +37,17 @@ die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
 mkdir -p "$CONF_DIR" "$BIN_DIR"
 
-if [ -n "$GATEWAY_BIN" ]; then
-    say "installing uci_hub from $GATEWAY_BIN"
-    install -m 0755 "$GATEWAY_BIN" "$BIN_DIR/uci_hub"
+if [ -n "$HUB_BIN" ]; then
+    say "installing uci_hub from $HUB_BIN"
+    install -m 0755 "$HUB_BIN" "$BIN_DIR/uci_hub"
 else
-    [ -n "$GATEWAY_URL" ] || die "set GATEWAY_BIN or GATEWAY_URL"
+    [ -n "$HUB_URL" ] || die "set HUB_BIN or HUB_URL"
     say "downloading uci_hub"
     tmp="$(mktemp)"
     if command -v curl >/dev/null 2>&1; then
-        curl -fsSL "$GATEWAY_URL" -o "$tmp"
+        curl -fsSL "$HUB_URL" -o "$tmp"
     else
-        wget -qO "$tmp" "$GATEWAY_URL"
+        wget -qO "$tmp" "$HUB_URL"
     fi
     install -m 0755 "$tmp" "$BIN_DIR/uci_hub"
     rm -f "$tmp"
@@ -56,11 +56,11 @@ fi
 set -- --host "$HOST" --port "$PORT"
 [ -n "$TOKEN" ] && set -- "$@" --token "$TOKEN"
 [ -n "$ENGINE_PATH" ] && set -- "$@" --engine-path "$ENGINE_PATH" --engine-max-sessions "$MAX_SESSIONS"
-"$BIN_DIR/uci_hub" init --config "$CONF_DIR/gateway.toml" "$@"
+"$BIN_DIR/uci_hub" init --config "$CONF_DIR/hub.toml" "$@"
 
 # Engine options and a display name are file-only.
 if [ -n "$ENGINE_PATH" ]; then
-    cat >>"$CONF_DIR/gateway.toml" <<EOF
+    cat >>"$CONF_DIR/hub.toml" <<EOF
 
 [engine.options]
 Threads = "$THREADS"
@@ -74,7 +74,7 @@ Description=uci_hub (ws-ucinet hub)
 After=network-online.target
 
 [Service]
-ExecStart=$BIN_DIR/uci_hub --config $CONF_DIR/gateway.toml
+ExecStart=$BIN_DIR/uci_hub --config $CONF_DIR/hub.toml
 Restart=always
 RestartSec=2
 
@@ -85,7 +85,7 @@ EOF
 systemctl daemon-reload
 systemctl enable --now uci_hub.service
 
-say "gateway listening on $LISTEN"
+say "hub listening on $LISTEN"
 say "console: http://127.0.0.1:$PORT/"
 if [ -n "$TOKEN" ]; then
     say "token: $TOKEN"

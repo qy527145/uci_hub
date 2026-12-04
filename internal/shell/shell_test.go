@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"uci_hub/internal/gateway"
+	"uci_hub/internal/hub"
 	"uci_hub/internal/link"
 	"uci_hub/internal/shell"
 	"uci_hub/internal/testutil"
@@ -65,9 +65,9 @@ func clientConfig(addr string) shell.Config {
 }
 
 func TestClientShellAgainstLocalEngine(t *testing.T) {
-	cfg := gateway.DefaultConfig()
-	cfg.Engines = []gateway.EngineConfig{{Path: testutil.FakeEngine(t), MaxSessions: 2, ReadyTimeout: 5 * time.Second}}
-	addr, stop := testutil.StartGateway(t, cfg)
+	cfg := hub.DefaultConfig()
+	cfg.Engines = []hub.EngineConfig{{Path: testutil.FakeEngine(t), MaxSessions: 2, ReadyTimeout: 5 * time.Second}}
+	addr, stop := testutil.StartHub(t, cfg)
 	defer stop()
 
 	p := startShell(t, clientConfig(addr))
@@ -91,7 +91,7 @@ func TestClientShellAgainstLocalEngine(t *testing.T) {
 }
 
 func TestServerShellProvidesCompute(t *testing.T) {
-	addr, stop := testutil.StartGateway(t, gateway.DefaultConfig())
+	addr, stop := testutil.StartHub(t, hub.DefaultConfig())
 	defer stop()
 
 	scfg := clientConfig(addr)
@@ -136,9 +136,9 @@ func TestClientShellFallsBackWhileDisconnected(t *testing.T) {
 }
 
 func TestScriptedQuitDrainsSearch(t *testing.T) {
-	cfg := gateway.DefaultConfig()
-	cfg.Engines = []gateway.EngineConfig{{Path: testutil.FakeEngine(t), MaxSessions: 2, ReadyTimeout: 5 * time.Second}}
-	addr, stop := testutil.StartGateway(t, cfg)
+	cfg := hub.DefaultConfig()
+	cfg.Engines = []hub.EngineConfig{{Path: testutil.FakeEngine(t), MaxSessions: 2, ReadyTimeout: 5 * time.Second}}
+	addr, stop := testutil.StartHub(t, cfg)
 	defer stop()
 
 	p := startShell(t, clientConfig(addr))
@@ -157,9 +157,9 @@ func TestScriptedQuitDrainsSearch(t *testing.T) {
 }
 
 func TestBenchStderrReachesStdout(t *testing.T) {
-	cfg := gateway.DefaultConfig()
-	cfg.Engines = []gateway.EngineConfig{{Path: testutil.FakeEngine(t), MaxSessions: 2, ReadyTimeout: 5 * time.Second}}
-	addr, stop := testutil.StartGateway(t, cfg)
+	cfg := hub.DefaultConfig()
+	cfg.Engines = []hub.EngineConfig{{Path: testutil.FakeEngine(t), MaxSessions: 2, ReadyTimeout: 5 * time.Second}}
+	addr, stop := testutil.StartHub(t, cfg)
 	defer stop()
 
 	p := startShell(t, clientConfig(addr))
@@ -168,7 +168,7 @@ func TestBenchStderrReachesStdout(t *testing.T) {
 }
 
 // stubPeer accepts ws-ucinet links and never answers a UCI_IN line, standing in
-// for a gateway whose session has no engine bound. The returned channel fires
+// for a hub whose session has no engine bound. The returned channel fires
 // once a peer has completed the handshake.
 func stubPeer(t *testing.T) (addr string, attached <-chan struct{}) {
 	t.Helper()
@@ -192,7 +192,7 @@ func stubPeer(t *testing.T) (addr string, attached <-chan struct{}) {
 				}
 				att <- struct{}{}
 				for range l.Commands() {
-					// No engine behind this gateway: isready is never answered.
+					// No engine behind this hub: isready is never answered.
 				}
 			}()
 		}
@@ -257,7 +257,7 @@ func httpGet(url string) (string, error) {
 }
 
 func TestQueuedCommandsFlushAfterConnect(t *testing.T) {
-	// The shell starts before the gateway exists: `uci` is answered locally,
+	// The shell starts before the hub exists: `uci` is answered locally,
 	// `go` is queued, and both must reach the engine once the link comes up.
 	addr := testutil.FreeAddr(t)
 	p := startShell(t, clientConfig(addr))
@@ -266,12 +266,12 @@ func TestQueuedCommandsFlushAfterConnect(t *testing.T) {
 	expect(t, p.out, 5*time.Second, func(s string) bool { return s == "uciok" })
 	p.send(t, "go depth 1")
 
-	cfg := gateway.DefaultConfig()
+	cfg := hub.DefaultConfig()
 	cfg.Listen = addr
-	cfg.Engines = []gateway.EngineConfig{{Path: testutil.FakeEngine(t), MaxSessions: 2, ReadyTimeout: 5 * time.Second}}
-	srv, err := gateway.New(cfg, testutil.DiscardLog())
+	cfg.Engines = []hub.EngineConfig{{Path: testutil.FakeEngine(t), MaxSessions: 2, ReadyTimeout: 5 * time.Second}}
+	srv, err := hub.New(cfg, testutil.DiscardLog())
 	if err != nil {
-		t.Fatalf("new gateway: %v", err)
+		t.Fatalf("new hub: %v", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

@@ -1,7 +1,7 @@
 # uci_cli as the client adapter a chess GUI loads.
 #
 # mode = "client" (the default): stdio-uci socket for the GUI, ws-ucinet plug
-# toward the gateway. A GUI cannot pass arguments, so `uci_cli init` writes
+# toward the hub. A GUI cannot pass arguments, so `uci_cli init` writes
 # this file beside the binary and the GUI just loads the binary.
 
 addr = "ws://192.168.145.125:11717/uci_net"

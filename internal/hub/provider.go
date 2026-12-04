@@ -1,4 +1,4 @@
-package gateway
+package hub
 
 import (
 	"time"
@@ -94,7 +94,7 @@ func (g *Server) serveProvider(l *link.Link) {
 		p = newProvider(l.NodeID(), l.MaxSessions())
 		p.disabled = g.nodesOff[l.NodeID()]
 		g.providers[l.NodeID()] = p
-		g.log.Info("gateway: provider joined", "node", p.nodeID, "max_sessions", p.maxSessions)
+		g.log.Info("hub: provider joined", "node", p.nodeID, "max_sessions", p.maxSessions)
 	} else if l.MaxSessions() > p.maxSessions {
 		// A machine that grew keeps the larger limit; the parked channel is
 		// sized once, so this is advisory for status only.

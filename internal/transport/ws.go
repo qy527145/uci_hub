@@ -1,7 +1,7 @@
 // WebSocket transport for uci_net. Each WebSocket message carries exactly one
 // JSON-encoded protocol.Message (no length-prefix; WS is already framed).
 // ws:// / wss:// addresses are accepted by Dial. Callers that embed the WS
-// handler inside a larger http.Server (e.g. the Gateway) should use
+// handler inside a larger http.Server (e.g. the Hub) should use
 // NewWSConn / AcceptWS directly.
 package transport
 
@@ -30,12 +30,12 @@ import (
 const ClientWSPath = "/uci_net"
 
 // WS is the WebSocket Transport. Dial accepts "ws://host:port[/path]";
-// Listen starts a standalone HTTP server. The Gateway embeds AcceptWS in its
+// Listen starts a standalone HTTP server. The Hub embeds AcceptWS in its
 // own mux instead, so WS and HTTP share one port.
 type WS struct {
 	// Path overrides ClientWSPath for Dial and the standalone Listen server.
 	Path string
-	// TLS configures wss:// dials (system roots when nil). The Gateway itself
+	// TLS configures wss:// dials (system roots when nil). The Hub itself
 	// serves plain HTTP and expects a reverse proxy to terminate TLS.
 	TLS *tls.Config
 }
@@ -83,7 +83,7 @@ func (w WS) Listen(addr string) (Listener, error) {
 }
 
 // AcceptWS upgrades an HTTP request to a WebSocket connection and delivers it
-// to the listener. Used by the Gateway's HTTP mux.
+// to the listener. Used by the Hub's HTTP mux.
 func AcceptWS(rw http.ResponseWriter, r *http.Request, wl *WSListener) {
 	wc, err := websocket.Accept(rw, r, &websocket.AcceptOptions{
 		InsecureSkipVerify: false,
@@ -175,7 +175,7 @@ func (c *wsConn) SetReadDeadline(t time.Time) error {
 // --- WSListener -------------------------------------------------------------
 
 // WSListener is a channel-based Listener fed by an HTTP handler upgrading WS
-// connections. It is exported so the Gateway can use it from its HTTP mux.
+// connections. It is exported so the Hub can use it from its HTTP mux.
 type WSListener struct {
 	ch   chan Conn
 	once sync.Once
@@ -232,7 +232,7 @@ func (a wsAddr) String() string  { return a.s }
 // proxyTransport follows the standard HTTP(S)_PROXY / NO_PROXY variables, but
 // only for addresses Go's ProxyFromEnvironment does not special-case. Loopback
 // names (localhost, 127.0.0.1, ::1) never go through a proxy: a provider link
-// to a hub on the same machine, or a shell aimed at a local gateway, means
+// to a hub on the same machine, or a shell aimed at a local hub, means
 // "this machine", and no "add it to NO_PROXY" advice helps a chess GUI that
 // passes no arguments. LAN names and IPs keep the standard behaviour, so an
 // https_proxy exported for the whole host still reaches a remote hub.
@@ -258,7 +258,7 @@ func isLoopbackHost(host string) bool {
 
 // WithPath returns addr with the given ws-ucinet path, replacing a bare host
 // or an explicitly dialed endpoint. A directory part in front of the endpoint
-// is kept, because the gateway may sit behind a reverse proxy that mounts it
+// is kept, because the hub may sit behind a reverse proxy that mounts it
 // under a prefix such as /uci_hub.
 func WithPath(addr, path string) string {
 	if !strings.Contains(addr, "://") {

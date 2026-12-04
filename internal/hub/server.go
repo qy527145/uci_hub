@@ -1,4 +1,4 @@
-// Package gateway implements the ws-ucinet bearing end: one HTTP port serves
+// Package hub implements the ws-ucinet bearing end: one HTTP port serves
 // the web console, the admin API and the WebSocket endpoint, and every
 // connection on that endpoint declares which port it has.
 //
@@ -6,9 +6,9 @@
 //   - A provider (供电器, 母口) dials in and parks one or more slots; each slot
 //     is one engine session the hub may use.
 //
-// The Gateway never dials anybody. Compute machines and client shells are both
+// The Hub never dials anybody. Compute machines and client shells are both
 // behind NAT more often than not, so the hub stays a pure listener.
-package gateway
+package hub
 
 import (
 	"context"
@@ -25,7 +25,7 @@ import (
 	"uci_hub/internal/transport"
 )
 
-// Config describes a Gateway.
+// Config describes a Hub.
 type Config struct {
 	// Listen is the single port carrying the console, the admin API and the
 	// ws-ucinet endpoint.
@@ -37,7 +37,7 @@ type Config struct {
 	// switches). Empty falls back to Token, so a protected console is never
 	// weaker than its admin page.
 	AdminToken string
-	// Engines are the local UCI engines. Empty means this Gateway has no local
+	// Engines are the local UCI engines. Empty means this Hub has no local
 	// compute of its own and relies on inbound provider slots.
 	Engines []EngineConfig
 }
@@ -47,10 +47,10 @@ func DefaultConfig() Config {
 	return Config{Listen: "0.0.0.0:11717"}
 }
 
-// Validate normalizes and checks a Gateway config.
+// Validate normalizes and checks a Hub config.
 func (c *Config) Validate() error {
 	if c.Listen == "" {
-		return errors.New("gateway: listen address is required")
+		return errors.New("hub: listen address is required")
 	}
 	engines, err := normalizeEngines(c.Engines)
 	if err != nil {
@@ -67,7 +67,7 @@ func (c *Config) Validate() error {
 	return nil
 }
 
-// Server is a running Gateway.
+// Server is a running Hub.
 type Server struct {
 	cfg       Config
 	log       *slog.Logger
@@ -87,7 +87,7 @@ type Server struct {
 	conns     map[transport.Conn]struct{}
 }
 
-// New creates a Gateway.
+// New creates a Hub.
 func New(cfg Config, log *slog.Logger) (*Server, error) {
 	return NewWithState(cfg, log, "")
 }
@@ -160,7 +160,7 @@ func (g *Server) Config() Config {
 	return cfg
 }
 
-// Close stops the Gateway, its sessions and every parked provider link.
+// Close stops the Hub, its sessions and every parked provider link.
 func (g *Server) Close() error {
 	g.mu.Lock()
 	if g.closed {
@@ -208,7 +208,7 @@ func (g *Server) handleConn(conn transport.Conn) {
 		IdleTimeout: link.DefaultIdleTimeout,
 	})
 	if err != nil {
-		g.log.Debug("gateway: handshake failed", "err", err)
+		g.log.Debug("hub: handshake failed", "err", err)
 		_ = conn.Close()
 		return
 	}
@@ -274,10 +274,10 @@ func (g *Server) bindLocal(sessionID string) (*backend, error) {
 			g.loads[eng.ID]--
 			g.mu.Unlock()
 			lastErr = fmt.Errorf("engine %s: %w", eng.ID, err)
-			g.log.Warn("gateway: engine failed", "engine", eng.ID, "err", err)
+			g.log.Warn("hub: engine failed", "engine", eng.ID, "err", err)
 			continue
 		}
-		g.log.Debug("gateway: engine bound", "engine", eng.ID, "session", sessionID)
+		g.log.Debug("hub: engine bound", "engine", eng.ID, "session", sessionID)
 		id := eng.ID
 		return newBackend("engine:"+id, sess, func() {
 			g.mu.Lock()

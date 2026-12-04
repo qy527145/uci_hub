@@ -1,7 +1,7 @@
 // Command uci_hub is the hub: one HTTP port serves the web console, the
 // admin API and the ws-ucinet endpoint. Consumers (client shells) dial in and
 // get a session; providers (compute shells) dial in and park slots. With an
-// engine path configured the gateway also spawns engines of its own.
+// engine path configured the hub also spawns engines of its own.
 package main
 
 import (
@@ -15,7 +15,7 @@ import (
 	"syscall"
 
 	"uci_hub/internal/config"
-	"uci_hub/internal/gateway"
+	"uci_hub/internal/hub"
 	"uci_hub/internal/protocol"
 )
 
@@ -46,7 +46,7 @@ func usage() {
 
 USAGE
   uci_hub [options]          run
-  uci_hub init [options]     write gateway.toml, then run later with no options
+  uci_hub init [options]     write hub.toml, then run later with no options
   uci_hub config [options]   print the effective configuration
   uci_hub version            print version
   uci_hub help               this page
@@ -64,13 +64,13 @@ PORTS AND ROLES
   it holds — not who dialed.
     role = consumer   a client shell plugs in      公口 → 母口
     role = provider   a compute shell offers slots 母口 → 公口
-  The gateway never dials anybody. Client shells and compute shells both dial
+  The hub never dials anybody. Client shells and compute shells both dial
   in, so they can sit behind NAT.
 
 OPTIONS
   --listen HOST:PORT
       Full listen address. Overrides --host/--port.
-      Default: from gateway.toml, else 0.0.0.0:11717
+      Default: from hub.toml, else 0.0.0.0:11717
 
   --host HOST
       Listen host, used when --listen is not given.
@@ -84,24 +84,24 @@ OPTIONS
   --engine-path PATH
       Local UCI engine executable. Repeatable: pass it once per engine to run
       several engines side by side. Each session spawns one engine process.
-      Passing any --engine-path replaces the engine list from gateway.toml.
+      Passing any --engine-path replaces the engine list from hub.toml.
       Default: none (pure scheduler fed by compute shells)
 
   --engine-arg ARG
       Extra argv entry appended to every engine started from --engine-path.
-      Repeatable. Not applied to engines already in gateway.toml.
+      Repeatable. Not applied to engines already in hub.toml.
       Default: none
 
   --engine-max-sessions N
       Concurrent sessions one local engine may serve. Applies to the engines
-      given by --engine-path (and to gateway.toml engines when --engine-path
+      given by --engine-path (and to hub.toml engines when --engine-path
       is absent but this flag is set). 0 means "use the default".
       Default: 4
 
   --token TOKEN
       Shared token for ws-ucinet peers and for opening the console. Empty
       means no authentication on the wire or on the public pages.
-      Default: empty (from gateway.toml)
+      Default: empty (from hub.toml)
 
   --admin-token TOKEN
       Token required by the admin surface: GET/PUT /api/engines,
@@ -110,26 +110,26 @@ OPTIONS
       Default: $ADMIN_TOKEN, else empty
 
   --config PATH
-      Config file. When empty the gateway uses $UCI_HUB_GATEWAY_CONFIG, then
-      gateway.toml beside the binary if it exists.
+      Config file. When empty the hub uses $UCI_HUB_CONFIG, then
+      hub.toml beside the binary if it exists.
       Default: none
 
   --state PATH
       JSON file remembering which compute nodes the operator switched off.
-      Engine definitions live in gateway.toml instead.
+      Engine definitions live in hub.toml instead.
       Default: <config>-state.json (derived from --config)
 
 ENVIRONMENT
   ADMIN_TOKEN              fallback for --admin-token
-  UCI_HUB_GATEWAY_CONFIG   fallback for --config
+  UCI_HUB_CONFIG   fallback for --config
   UCI_HUB_DOWNLOADS        directory served under /downloads/
                            (default: ./downloads)
 
 FILES
-  gateway.toml       Written by "uci_hub init" (mode 0600). Holds listen
+  hub.toml       Written by "uci_hub init" (mode 0600). Holds listen
                      address, tokens and the [[engines]] list. Edits made in
                      the admin console are written back here.
-  gateway-state.json Operator's enable/disable choice per compute node.
+  hub-state.json Operator's enable/disable choice per compute node.
 
 ADMIN CONSOLE
   Public pages: overview and onboarding. The admin page has no navigation
@@ -138,7 +138,7 @@ ADMIN CONSOLE
   settings will land there too.
 
 EXAMPLES
-  # One gateway with one local engine and the web console
+  # One hub with one local engine and the web console
   uci_hub --host 0.0.0.0 --port 11717 \
           --engine-path /usr/local/bin/pikafish \
           --admin-token "$(openssl rand -hex 16)"
@@ -169,7 +169,7 @@ EXAMPLES
 
 func run(args []string, log *slog.Logger) {
 	fs := flag.NewFlagSet("uci_hub", flag.ExitOnError)
-	configPath := fs.String("config", "", "path to gateway.toml (default: beside the binary)")
+	configPath := fs.String("config", "", "path to hub.toml (default: beside the binary)")
 	host := fs.String("host", "0.0.0.0", "listen host")
 	port := fs.Int("port", 11717, "listen port (console + admin API + ws-ucinet)")
 	listen := fs.String("listen", "", "full listen address (overrides --host/--port)")
@@ -181,8 +181,8 @@ func run(args []string, log *slog.Logger) {
 	adminToken := fs.String("admin-token", "", "token required by the admin surface (default: $ADMIN_TOKEN)")
 	_ = fs.Parse(args)
 
-	path := config.ResolveGatewayConfig(*configPath)
-	cfg, err := config.LoadGateway(path)
+	path := config.ResolveHubConfig(*configPath)
+	cfg, err := config.LoadHub(path)
 	if err != nil {
 		fatal(log, err)
 	}
@@ -192,7 +192,7 @@ func run(args []string, log *slog.Logger) {
 		cfg.Listen = fmt.Sprintf("%s:%d", *host, *port)
 	}
 	// Repeatable --engine-path replaces the file's list; without flags the
-	// engines from gateway.toml stay as they are.
+	// engines from hub.toml stay as they are.
 	if len(*enginePaths) > 0 {
 		applyEngineFlags(&cfg, *enginePaths, *engineArgs, *engineMax)
 	} else if *engineMax != 0 && len(cfg.Engines) > 0 {
@@ -217,16 +217,16 @@ func run(args []string, log *slog.Logger) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	srv, err := gateway.NewWithState(cfg, log, statePath)
+	srv, err := hub.NewWithState(cfg, log, statePath)
 	if err != nil {
 		fatal(log, err)
 	}
-	// Console edits to the engine list go back to the same file the gateway was
+	// Console edits to the engine list go back to the same file the hub was
 	// started from, so the config file stays the single source of truth.
 	if path != "" {
-		srv.SetPersist(func(c gateway.Config) {
-			if err := config.WriteGatewayConfig(path, c); err != nil {
-				log.Warn("gateway: persist engine list failed", "path", path, "err", err)
+		srv.SetPersist(func(c hub.Config) {
+			if err := config.WriteHubConfig(path, c); err != nil {
+				log.Warn("hub: persist engine list failed", "path", path, "err", err)
 			}
 		})
 	}
@@ -236,7 +236,7 @@ func run(args []string, log *slog.Logger) {
 	_ = srv.Close()
 }
 
-// runInit writes the gateway config. Fields not passed are inherited from an
+// runInit writes the hub config. Fields not passed are inherited from an
 // existing config at the same path, so init can be re-run to add an engine.
 func runInit(args []string) {
 	fs := flag.NewFlagSet("uci_hub init", flag.ExitOnError)
@@ -253,7 +253,7 @@ func runInit(args []string) {
 
 	path := *configPath
 	if path == "" {
-		p, err := config.DefaultGatewayConfigPath()
+		p, err := config.DefaultHubConfigPath()
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "uci_hub init:", err)
 			os.Exit(1)
@@ -261,9 +261,9 @@ func runInit(args []string) {
 		path = p
 	}
 
-	cfg := gateway.DefaultConfig()
-	if existingPath := config.ResolveGatewayConfig(*configPath); existingPath != "" {
-		if existing, err := config.LoadGateway(existingPath); err == nil {
+	cfg := hub.DefaultConfig()
+	if existingPath := config.ResolveHubConfig(*configPath); existingPath != "" {
+		if existing, err := config.LoadHub(existingPath); err == nil {
 			cfg = existing
 		}
 	}
@@ -289,7 +289,7 @@ func runInit(args []string) {
 		fmt.Fprintln(os.Stderr, "uci_hub init:", err)
 		os.Exit(2)
 	}
-	if err := config.WriteGatewayConfig(path, cfg); err != nil {
+	if err := config.WriteHubConfig(path, cfg); err != nil {
 		fmt.Fprintln(os.Stderr, "uci_hub init:", err)
 		os.Exit(1)
 	}
@@ -309,7 +309,7 @@ func runInit(args []string) {
 		fmt.Println("  admin_token = <set>")
 	}
 	fmt.Printf("  state = %s\n", config.DefaultStatePath(path))
-	fmt.Println("launch the gateway with no arguments to use it.")
+	fmt.Println("launch the hub with no arguments to use it.")
 }
 
 // runConfig prints the effective configuration.
@@ -318,8 +318,8 @@ func runConfig(args []string) {
 	configPath := fs.String("config", "", "path to read (default: beside the binary)")
 	_ = fs.Parse(args)
 
-	path := config.ResolveGatewayConfig(*configPath)
-	cfg, err := config.LoadGateway(path)
+	path := config.ResolveHubConfig(*configPath)
+	cfg, err := config.LoadHub(path)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "uci_hub config:", err)
 		os.Exit(1)
@@ -368,10 +368,10 @@ func applyListen(addr, host string, port int) string {
 }
 
 // applyEngineFlags replaces the engine list with one entry per --engine-path.
-func applyEngineFlags(cfg *gateway.Config, paths, args []string, max int) {
+func applyEngineFlags(cfg *hub.Config, paths, args []string, max int) {
 	cfg.Engines = nil
 	for _, p := range paths {
-		cfg.Engines = append(cfg.Engines, gateway.EngineConfig{
+		cfg.Engines = append(cfg.Engines, hub.EngineConfig{
 			Path:        p,
 			Args:        append([]string(nil), args...),
 			MaxSessions: max,

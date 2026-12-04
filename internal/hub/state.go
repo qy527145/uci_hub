@@ -1,7 +1,7 @@
 // Persisted admin state: the operator's on/off choice per inbound provider
 // node. Engine definitions live in the config file and are written back through
 // the persist callback, so there is exactly one source of truth for them.
-package gateway
+package hub
 
 import (
 	"encoding/json"
@@ -22,7 +22,7 @@ func (g *Server) loadState(path string) {
 	}
 	var st adminState
 	if err := json.Unmarshal(data, &st); err != nil {
-		g.log.Warn("gateway: bad state file, ignoring", "path", path, "err", err)
+		g.log.Warn("hub: bad state file, ignoring", "path", path, "err", err)
 		return
 	}
 	if len(st.Providers) > 0 {
@@ -60,7 +60,7 @@ func (g *Server) saveState() {
 	}
 	tmp := g.stateFile + ".tmp"
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		g.log.Warn("gateway: save state failed", "path", g.stateFile, "err", err)
+		g.log.Warn("hub: save state failed", "path", g.stateFile, "err", err)
 		return
 	}
 	_ = os.Rename(tmp, g.stateFile)

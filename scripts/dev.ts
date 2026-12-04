@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-// Dev mode: run the Gateway (Go) with the web assets already built, plus a
+// Dev mode: run the Hub (Go) with the web assets already built, plus a
 // Vite dev server with HMR that proxies /api and /uci_net to it.
 //   bun run dev
 import { $ } from "bun"
@@ -7,7 +7,7 @@ import { $ } from "bun"
 const GW_PORT = 11717
 const VITE_PORT = 5173
 
-const gateway = Bun.spawn(
+const hub = Bun.spawn(
   ["go", "run", "./cmd/uci_hub", "--host", "127.0.0.1", "--port", String(GW_PORT), "--state", ".dev-state.json"],
   { stdout: "inherit", stderr: "inherit" },
 )
@@ -23,14 +23,14 @@ const vite = Bun.spawn(["bunx", "vite", "--port", String(VITE_PORT), "--host", "
 
 const shutdown = () => {
   vite.kill()
-  gateway.kill()
+  hub.kill()
   process.exit(0)
 }
 process.on("SIGINT", shutdown)
 process.on("SIGTERM", shutdown)
 
 console.log(`\n  console: http://127.0.0.1:${VITE_PORT}/`)
-console.log(`  gateway: http://127.0.0.1:${GW_PORT}/  (api + ws)\n`)
+console.log(`  hub: http://127.0.0.1:${GW_PORT}/  (api + ws)\n`)
 
-await Promise.race([gateway.exited, vite.exited])
+await Promise.race([hub.exited, vite.exited])
 shutdown()

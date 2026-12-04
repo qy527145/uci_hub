@@ -52,7 +52,7 @@ uci_hub
 uci_hub config        # 打印生效配置
 ```
 
-`gateway.toml`（init 生成，可手改）：
+`hub.toml`（init 生成，可手改）：
 
 ```toml
 listen = "0.0.0.0:11717"
@@ -246,7 +246,7 @@ User=uci
 WantedBy=multi-user.target
 ```
 
-`scripts/install-gateway.sh` 与 `scripts/install-compute.sh` 是这两份单元的参考安装脚本。
+`scripts/install-hub.sh` 与 `scripts/install-compute.sh` 是这两份单元的参考安装脚本。
 
 ---
 
@@ -254,7 +254,7 @@ WantedBy=multi-user.target
 
 | 现象 | 看哪里 |
 |------|--------|
-| 客户端显示 `gateway unreachable` | 地址、端口、防火墙；反代是否放行 `/uci_net` |
+| 客户端显示 `hub unreachable` | 地址、端口、防火墙；反代是否放行 `/uci_net` |
 | 客户端显示 `no compute available` | 网关控制台的"算力来源"是否为空；算力端是否已连接 |
 | 客户端显示 `compute lost` | 本地引擎崩溃或算力端掉线；`--max-sessions` 是否小于并发需求 |
 | 算力端连不上 | 令牌是否一致；网关是否要求 `AUTH` |

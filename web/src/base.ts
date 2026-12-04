@@ -27,7 +27,7 @@ function wsScheme(): string {
 
 /**
  * Rebases a server-built `ws://host/path` address onto the one in the browser
- * bar: host, scheme and mount prefix all come from the page, so a gateway
+ * bar: host, scheme and mount prefix all come from the page, so a hub
  * behind TLS termination or a path prefix still hands out a reachable URL.
  * `raw` only contributes the endpoint path; without one `defaultPath` is used.
  */

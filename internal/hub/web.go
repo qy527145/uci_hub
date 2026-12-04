@@ -1,7 +1,7 @@
-// Single-port serving for the Gateway. One HTTP server carries the React
+// Single-port serving for the Hub. One HTTP server carries the React
 // console, the admin API and the ws-ucinet endpoint; there is no second port
 // and no first-byte sniffing.
-package gateway
+package hub
 
 import (
 	"context"
@@ -42,7 +42,7 @@ func (g *Server) Serve(ctx context.Context) error {
 	g.mu.Lock()
 	engines := len(g.engines)
 	g.mu.Unlock()
-	g.log.Info("gateway listening", "addr", ln.Addr().String(), "engines", engines)
+	g.log.Info("hub listening", "addr", ln.Addr().String(), "engines", engines)
 
 	select {
 	case <-ctx.Done():

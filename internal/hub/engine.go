@@ -1,4 +1,4 @@
-package gateway
+package hub
 
 import (
 	"fmt"
@@ -10,7 +10,7 @@ import (
 	"uci_hub/internal/envkv"
 )
 
-// EngineConfig describes one local UCI engine this Gateway can run. A Gateway
+// EngineConfig describes one local UCI engine this Hub can run. A Hub
 // may configure several; each spawns one process per session, up to its own
 // MaxSessions. An empty Path means the entry is not usable.
 type EngineConfig struct {
@@ -95,7 +95,7 @@ func slug(s string) string {
 func (e *EngineConfig) normalize() error {
 	env, err := envkv.Parse(e.Env)
 	if err != nil {
-		return fmt.Errorf("gateway: engine %q env: %w", e.ID, err)
+		return fmt.Errorf("hub: engine %q env: %w", e.ID, err)
 	}
 	e.Env = env
 	if e.Path == "" {
@@ -105,10 +105,10 @@ func (e *EngineConfig) normalize() error {
 		e.ReadyTimeout = 30 * time.Second
 	}
 	if e.MaxSessions < 0 {
-		return fmt.Errorf("gateway: engine %q max_sessions cannot be negative", e.ID)
+		return fmt.Errorf("hub: engine %q max_sessions cannot be negative", e.ID)
 	}
 	if err := engine.CheckPath(e.Path); err != nil {
-		return fmt.Errorf("gateway: engine %q path %q: %w", e.ID, e.Path, err)
+		return fmt.Errorf("hub: engine %q path %q: %w", e.ID, e.Path, err)
 	}
 	return nil
 }

@@ -2,7 +2,7 @@ bin/
 web/node_modules/
 web/dist/
 *.toml.local
-gateway-state.json
+hub-state.json
 .dev-state.json
 /uci_hub
 /uci_cli

@@ -1,7 +1,7 @@
 // Admin API: the engine configuration, the inbound provider list, and the
 // onboarding guide. Everything here is read-or-toggle; there is no backend
-// registry because the Gateway never dials anybody.
-package gateway
+// registry because the Hub never dials anybody.
+package hub
 
 import (
 	"encoding/json"
@@ -45,7 +45,7 @@ func (g *Server) apiStatus(rw http.ResponseWriter, r *http.Request) {
 }
 
 // apiEngines reads or replaces the local engine list. Token enforcement (when
-// a token is configured) happens in the route wrapper; a tokenless Gateway lets
+// a token is configured) happens in the route wrapper; a tokenless Hub lets
 // the console manage engines freely, which is what the operator chose by
 // leaving the console open.
 func (g *Server) apiEngines(rw http.ResponseWriter, r *http.Request) {
@@ -94,7 +94,7 @@ func (g *Server) apiProviders(rw http.ResponseWriter, r *http.Request) {
 }
 
 // apiGuide returns the facts the onboarding page needs. It deliberately does
-// not build URLs: behind a reverse proxy the Gateway cannot see the public
+// not build URLs: behind a reverse proxy the Hub cannot see the public
 // scheme, host or mount prefix (the proxy strips it), so any absolute address
 // invented here would be wrong. The browser composes ws(s)://host<prefix>/uci_net
 // from the address bar, and non-browser consumers should do the same from the

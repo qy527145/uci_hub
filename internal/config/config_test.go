@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"uci_hub/internal/gateway"
+	"uci_hub/internal/hub"
 	"uci_hub/internal/shell"
 )
 
@@ -72,8 +72,8 @@ func TestLoadShellDefaults(t *testing.T) {
 	}
 }
 
-func TestLoadGateway(t *testing.T) {
-	path := writeTemp(t, "gateway.toml", `
+func TestLoadHub(t *testing.T) {
+	path := writeTemp(t, "hub.toml", `
 listen = "0.0.0.0:9000"
 token = "hubtoken"
 
@@ -91,9 +91,9 @@ name = "stockfish"
 path = "/opt/stockfish"
 disabled = true
 `)
-	cfg, err := LoadGateway(path)
+	cfg, err := LoadHub(path)
 	if err != nil {
-		t.Fatalf("LoadGateway: %v", err)
+		t.Fatalf("LoadHub: %v", err)
 	}
 	if cfg.Listen != "0.0.0.0:9000" || cfg.Token != "hubtoken" {
 		t.Fatalf("listen/token = %q %q", cfg.Listen, cfg.Token)
@@ -113,12 +113,12 @@ disabled = true
 	}
 }
 
-func TestWriteGatewayRoundTrip(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "gateway.toml")
-	want := gateway.DefaultConfig()
+func TestWriteHubRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hub.toml")
+	want := hub.DefaultConfig()
 	want.Listen = "127.0.0.1:1234"
 	want.AdminToken = "admin-secret"
-	want.Engines = []gateway.EngineConfig{
+	want.Engines = []hub.EngineConfig{
 		{
 			ID:          "sh",
 			Name:        "sh",
@@ -133,12 +133,12 @@ func TestWriteGatewayRoundTrip(t *testing.T) {
 			Disabled: true,
 		},
 	}
-	if err := WriteGatewayConfig(path, want); err != nil {
-		t.Fatalf("WriteGatewayConfig: %v", err)
+	if err := WriteHubConfig(path, want); err != nil {
+		t.Fatalf("WriteHubConfig: %v", err)
 	}
-	got, err := LoadGateway(path)
+	got, err := LoadHub(path)
 	if err != nil {
-		t.Fatalf("LoadGateway: %v", err)
+		t.Fatalf("LoadHub: %v", err)
 	}
 	if got.Listen != want.Listen || got.AdminToken != "admin-secret" || len(got.Engines) != 2 {
 		t.Fatalf("round trip = %+v", got)
@@ -197,10 +197,10 @@ func TestShellValidateRequiresEngineForServer(t *testing.T) {
 }
 
 func TestDefaultStatePath(t *testing.T) {
-	if got := DefaultStatePath("/etc/uci/gateway.toml"); got != "/etc/uci/gateway-state.json" {
+	if got := DefaultStatePath("/etc/uci/hub.toml"); got != "/etc/uci/hub-state.json" {
 		t.Fatalf("state path = %q", got)
 	}
-	if got := DefaultStatePath(""); got != "gateway-state.json" {
+	if got := DefaultStatePath(""); got != "hub-state.json" {
 		t.Fatalf("state path = %q", got)
 	}
 }
@@ -234,7 +234,7 @@ func TestResolveConfigOrder(t *testing.T) {
 	}
 	// The environment variable wins over the file beside the binary.
 	envPath := filepath.Join(dir, "other.toml")
-	t.Setenv("UCI_HUB_CONFIG", envPath)
+	t.Setenv("UCI_CLI_CONFIG", envPath)
 	if got := ResolveShellConfig(""); got != envPath {
 		t.Fatalf("resolve = %q, want %q", got, envPath)
 	}

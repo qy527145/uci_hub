@@ -65,7 +65,7 @@ bun run build
 管理界面源码在 `web/`，bun + Vite + React，构建成单文件嵌入二进制：
 
 ```sh
-cd web && bun install && bun run build   # 输出到 internal/gateway/webdist/
+cd web && bun install && bun run build   # 输出到 internal/hub/webdist/
 ```
 
 ## 测试

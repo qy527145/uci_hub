@@ -321,7 +321,7 @@ export default function Guide() {
               <div style={{ fontSize: '0.8rem', color: 'var(--ivory-dim)' }}>先准备一个 UCI 引擎</div>
               <p style={{ fontSize: '0.76rem', color: 'var(--slate)', marginTop: 4, lineHeight: 1.7 }}>
                 shell 不附带引擎，命令里的 <code style={{ fontFamily: 'var(--mono)' }}>ENGINE_PATH</code>{' '}
-                换成引擎可执行文件的绝对路径。没有的话可以用皮卡鱼（Pikafish），从{' '}
+                换成引擎可执行文件的路径（相对、绝对皆可）。没有的话可以用皮卡鱼（Pikafish），从{' '}
                 <a href="https://www.pikafish.com" target="_blank" rel="noreferrer">
                   pikafish.com
                 </a>{' '}

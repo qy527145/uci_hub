@@ -1,5 +1,5 @@
 // Package testutil provides shared fixtures for uci_hub tests: a fake UCI
-// engine and helpers to start a Gateway and await lines.
+// engine and helpers to start a Hub and await lines.
 package testutil
 
 import (
@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"uci_hub/internal/gateway"
+	"uci_hub/internal/hub"
 )
 
 // fakeEngineSrc is a minimal UCI engine: handshake, options, a search that
@@ -80,28 +80,28 @@ func DiscardLog() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
 }
 
-// StartGateway starts a Gateway on 127.0.0.1:0 and returns its address and a
+// StartHub starts a Hub on 127.0.0.1:0 and returns its address and a
 // stop function.
-func StartGateway(t testing.TB, cfg gateway.Config) (string, func()) {
+func StartHub(t testing.TB, cfg hub.Config) (string, func()) {
 	t.Helper()
-	return StartGatewayWithState(t, cfg, "")
+	return StartHubWithState(t, cfg, "")
 }
 
-// StartGatewayWithState is StartGateway plus an admin state file.
-func StartGatewayWithState(t testing.TB, cfg gateway.Config, statePath string) (string, func()) {
+// StartHubWithState is StartHub plus an admin state file.
+func StartHubWithState(t testing.TB, cfg hub.Config, statePath string) (string, func()) {
 	t.Helper()
-	_, addr, stop := StartGatewayServer(t, cfg, statePath)
+	_, addr, stop := StartHubServer(t, cfg, statePath)
 	return addr, stop
 }
 
-// StartGatewayServer is StartGatewayWithState, returning the server too so a
+// StartHubServer is StartHubWithState, returning the server too so a
 // test can install callbacks or inspect it.
-func StartGatewayServer(t testing.TB, cfg gateway.Config, statePath string) (*gateway.Server, string, func()) {
+func StartHubServer(t testing.TB, cfg hub.Config, statePath string) (*hub.Server, string, func()) {
 	t.Helper()
 	cfg.Listen = "127.0.0.1:0"
-	srv, err := gateway.NewWithState(cfg, DiscardLog(), statePath)
+	srv, err := hub.NewWithState(cfg, DiscardLog(), statePath)
 	if err != nil {
-		t.Fatalf("testutil: new gateway: %v", err)
+		t.Fatalf("testutil: new hub: %v", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
