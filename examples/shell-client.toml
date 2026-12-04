@@ -1,0 +1,11 @@
+# uci_shell as the client adapter a chess GUI loads.
+#
+# mode = "client" (the default): stdio-uci socket for the GUI, ws-ucinet plug
+# toward the gateway. A GUI cannot pass arguments, so `uci_shell init` writes
+# this file beside the binary and the GUI just loads the binary.
+
+addr = "ws://192.168.145.125:11717/uci_net"
+token = ""
+mode = "client"
+ping_interval = "20s"
+idle_timeout = "90s"

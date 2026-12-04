@@ -1,14 +1,14 @@
-// Command uci_shell is the standalone Shell binary: UCI on stdio, uci_net
-// (TCP or WebSocket) downward. A chess GUI loads it like an ordinary engine.
+// Command uci_shell is the adapter binary. It has two ports it can serve and
+// two it can plug into, and --mode picks the pair:
+//
+//	--mode client (default)   stdio-uci 母口 for a GUI   +  ws-ucinet 公口 → gateway
+//	--mode server             stdio-uci 公口 → engine    +  ws-ucinet 母口 → gateway
 //
 // Chess GUIs usually cannot pass command-line arguments, so the shell also
-// reads a config file written by `uci_shell init`:
+// reads shell.toml written by `uci_shell init`:
 //
-//	uci_shell init --addr ws://127.0.0.1:11717 --token SECRET
-//	uci_shell                      # picks up the config automatically
-//
-// Lookup order: --config, $UCI_HUB_CONFIG, shell.toml beside the binary, then the
-// legacy <UserConfigDir>/uci_hub/shell.toml.
+//	uci_shell init --addr ws://127.0.0.1:11717/uci_net
+//	uci_shell                          # picks up the config automatically
 package main
 
 import (
@@ -16,7 +16,6 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
-	"net"
 	"os"
 	"os/signal"
 	"strings"
@@ -32,45 +31,67 @@ import (
 func main() {
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	args := os.Args[1:]
-	if len(args) > 0 && args[0] == "init" {
-		runInit(args[1:])
-		return
-	}
-	if len(args) > 0 && (args[0] == "help" || args[0] == "-h" || args[0] == "--help") {
-		usage()
-		return
+	if len(args) > 0 {
+		switch args[0] {
+		case "init":
+			runInit(args[1:])
+			return
+		case "config":
+			runConfig(args[1:])
+			return
+		case "version", "-v", "--version":
+			fmt.Println(protocol.Agent + " (" + protocol.Version + ")")
+			return
+		case "help", "-h", "--help":
+			usage()
+			return
+		}
 	}
 	runShell(args, log)
 }
 
 func usage() {
-	fmt.Fprint(os.Stdout, `uci_shell — UCI engine shell for a uci_hub gateway
+	fmt.Fprint(os.Stdout, `uci_shell — adapter between stdio-uci and ws-ucinet
 
 usage:
-  uci_shell [--config PATH] [--addr HOST:PORT] [--token TOKEN] [-e KEY=VALUE]...
-  uci_shell init [--config PATH] [--addr HOST:PORT] [--token TOKEN]
-                 [--reconnect-window 60s] [--ping-interval 20s] [--idle-timeout 60s]
-                 [-e KEY=VALUE]...
+  uci_shell [--config PATH] [--addr URL] [--token TOKEN] [--mode client|server]
+            [--slots N] [--engine-path PATH] [--engine-arg ARG]...
+            [--node-id ID] [-e KEY=VALUE]...
+  uci_shell init  [same flags] [--ping-interval 20s] [--idle-timeout 90s]
+  uci_shell config [--config PATH]
   uci_shell version
 
-Without flags, the shell reads the config written by 'uci_shell init'
-(lookup order: --config, $UCI_HUB_CONFIG, <exe dir>/shell.toml, then the
-legacy <UserConfigDir>/uci_hub/shell.toml),
-so a chess GUI can load the binary with no arguments.
+modes:
+  client   (default) a chess GUI loads this binary as an engine.
+           stdio-uci 母口  ←  GUI          ws-ucinet 公口  →  gateway
+  server   this machine offers compute to a gateway.
+           stdio-uci 公口  →  engine       ws-ucinet 母口  →  gateway
 
-  --addr accepts host:port or ws://host:port (path optional).
-  -e sets an environment variable for this shell (repeatable). -e KEY=VALUE
-     passes the value literally; a bare -e KEY copies $KEY from the caller.
-     In init, -e entries are merged into the [env] table of the config.
-     Loopback addresses never go through a proxy regardless of -e.
+  --mode server requires --engine-path. --slots (default 1) is how many links
+  the shell keeps parked; each link becomes one engine session when the gateway
+  uses it. The engine is spawned on first use, so idle slots cost nothing.
+
+  --addr accepts ws://host:port[/path] or a bare host:port.
+  Without flags the shell reads shell.toml beside the binary, which 'init'
+  writes, so a GUI can load the binary with no arguments.
+
+  -e sets an environment variable for this process before it dials (repeatable).
+     -e KEY=VALUE passes the value literally; a bare -e KEY copies $KEY.
 `)
 }
 
 func runShell(args []string, log *slog.Logger) {
 	fs := flag.NewFlagSet("uci_shell", flag.ExitOnError)
-	configPath := fs.String("config", "", "path to shell.toml (default: auto-discovered)")
-	addr := fs.String("addr", "", "downstream uci_net address, e.g. 127.0.0.1:11717 or ws://host:11717")
-	token := fs.String("token", "", "bearer token")
+	configPath := fs.String("config", "", "path to shell.toml (default: beside the binary)")
+	addr := fs.String("addr", "", "gateway address, e.g. ws://host:11717/uci_net")
+	token := fs.String("token", "", "shared token")
+	mode := fs.String("mode", "", "client (default) or server")
+	slots := fs.Int("slots", 0, "server mode: links to keep open (default 1)")
+	nodeID := fs.String("node-id", "", "server mode: stable identity for this machine")
+	enginePath := fs.String("engine-path", "", "server mode: local UCI engine binary")
+	engineArgs := stringSliceFlag(fs, "engine-arg", "server mode: engine argument (repeatable)")
+	ping := fs.String("ping-interval", "", "keepalive interval, e.g. 20s")
+	idle := fs.String("idle-timeout", "", "idle timeout, e.g. 90s")
 	env := envFlags(fs)
 	version := fs.Bool("version", false, "print version")
 	_ = fs.Parse(args)
@@ -90,13 +111,36 @@ func runShell(args []string, log *slog.Logger) {
 	if *token != "" {
 		cfg.Token = *token
 	}
+	if *mode != "" {
+		cfg.Mode = *mode
+	}
+	if *slots != 0 {
+		cfg.Slots = *slots
+	}
+	if *nodeID != "" {
+		cfg.NodeID = *nodeID
+	}
+	if *enginePath != "" {
+		cfg.Engine.Path = *enginePath
+	}
+	if len(*engineArgs) > 0 {
+		cfg.Engine.Args = append([]string(nil), *engineArgs...)
+	}
+	if cfg.PingInterval, err = durOr(*ping, cfg.PingInterval); err != nil {
+		fatal(log, err)
+	}
+	if cfg.IdleTimeout, err = durOr(*idle, cfg.IdleTimeout); err != nil {
+		fatal(log, err)
+	}
 	if cfg.Env, err = envkv.Merge(cfg.Env, *env); err != nil {
 		fatal(log, err)
 	}
-	if cfg.Addr == "" {
-		fmt.Fprintln(os.Stderr, "uci_shell: no server address configured")
-		fmt.Fprintln(os.Stderr, "  run: uci_shell init --addr ws://127.0.0.1:11717 [--token TOKEN]")
-		fmt.Fprintln(os.Stderr, "  or:  uci_shell --addr HOST:PORT")
+	if err := cfg.Validate(); err != nil {
+		fmt.Fprintln(os.Stderr, "uci_shell:", err)
+		if cfg.Addr == "" {
+			fmt.Fprintln(os.Stderr, "  run: uci_shell init --addr ws://127.0.0.1:11717/uci_net")
+			fmt.Fprintln(os.Stderr, "  or:  uci_shell --addr ws://127.0.0.1:11717/uci_net")
+		}
 		os.Exit(2)
 	}
 
@@ -108,22 +152,22 @@ func runShell(args []string, log *slog.Logger) {
 }
 
 // runInit writes the shell config. Fields not passed are inherited from an
-// existing config at the same path, so init can be re-run to change just the
-// token or the address.
+// existing config at the same path, so init can be re-run to change one value.
 func runInit(args []string) {
 	fs := flag.NewFlagSet("uci_shell init", flag.ExitOnError)
-	configPath := fs.String("config", "", "path to write (default: auto-discovered)")
+	configPath := fs.String("config", "", "path to write (default: beside the binary)")
 	addr := fs.String("addr", "", "gateway address, host:port or ws://host:port")
-	token := fs.String("token", "", "bearer token")
-	reconnect := fs.String("reconnect-window", "", "reconnect window, e.g. 60s")
-	ping := fs.String("ping-interval", "", "keepalive ping interval, e.g. 20s")
-	idle := fs.String("idle-timeout", "", "idle timeout, e.g. 60s")
+	token := fs.String("token", "", "shared token")
+	mode := fs.String("mode", "", "client (default) or server")
+	slots := fs.Int("slots", 0, "server mode: links to keep open")
+	nodeID := fs.String("node-id", "", "server mode: stable identity for this machine")
+	enginePath := fs.String("engine-path", "", "server mode: local UCI engine binary")
+	engineArgs := stringSliceFlag(fs, "engine-arg", "server mode: engine argument (repeatable)")
+	ping := fs.String("ping-interval", "", "keepalive interval, e.g. 20s")
+	idle := fs.String("idle-timeout", "", "idle timeout, e.g. 90s")
 	env := envFlags(fs)
 	_ = fs.Parse(args)
 
-	// Write beside the binary even when a legacy config exists (or is what the
-	// read path resolves to): reading prefers the new location, so init must
-	// not keep refreshing the old one.
 	path := *configPath
 	if path == "" {
 		p, err := config.DefaultShellConfigPath()
@@ -134,9 +178,6 @@ func runInit(args []string) {
 		path = p
 	}
 
-	// Start from the config the shell would actually load, so re-running init
-	// to change one field inherits everything else — including from a legacy
-	// config that is about to be superseded by the new file.
 	cfg := shell.DefaultConfig()
 	if existingPath := config.ResolveShellConfig(*configPath); existingPath != "" {
 		if existing, err := config.LoadShell(existingPath); err == nil {
@@ -149,12 +190,23 @@ func runInit(args []string) {
 	if *token != "" {
 		cfg.Token = *token
 	}
+	if *mode != "" {
+		cfg.Mode = *mode
+	}
+	if *slots != 0 {
+		cfg.Slots = *slots
+	}
+	if *nodeID != "" {
+		cfg.NodeID = *nodeID
+	}
+	if *enginePath != "" {
+		cfg.Engine.Path = *enginePath
+	}
+	if len(*engineArgs) > 0 {
+		cfg.Engine.Args = append([]string(nil), *engineArgs...)
+	}
 	var err error
 	if cfg.Env, err = envkv.Merge(cfg.Env, *env); err != nil {
-		fmt.Fprintln(os.Stderr, "uci_shell init:", err)
-		os.Exit(2)
-	}
-	if cfg.ReconnectWindow, err = durOr(*reconnect, cfg.ReconnectWindow); err != nil {
 		fmt.Fprintln(os.Stderr, "uci_shell init:", err)
 		os.Exit(2)
 	}
@@ -166,57 +218,80 @@ func runInit(args []string) {
 		fmt.Fprintln(os.Stderr, "uci_shell init:", err)
 		os.Exit(2)
 	}
-	if cfg.Addr == "" {
-		fmt.Fprintln(os.Stderr, "uci_shell init: --addr is required")
-		fmt.Fprintln(os.Stderr, "  e.g. uci_shell init --addr ws://127.0.0.1:11717")
+	if err := cfg.Validate(); err != nil {
+		fmt.Fprintln(os.Stderr, "uci_shell init:", err)
+		if cfg.Addr == "" {
+			fmt.Fprintln(os.Stderr, "  e.g. uci_shell init --addr ws://127.0.0.1:11717/uci_net")
+		}
 		os.Exit(2)
 	}
-	if !strings.Contains(cfg.Addr, "://") && !strings.Contains(cfg.Addr, ":") {
-		fmt.Fprintln(os.Stderr, "uci_shell init: --addr must be HOST:PORT or ws://HOST:PORT")
-		os.Exit(2)
-	}
-
 	if err := config.WriteShellConfig(path, cfg); err != nil {
 		fmt.Fprintln(os.Stderr, "uci_shell init:", err)
 		os.Exit(1)
 	}
+
 	fmt.Printf("wrote %s\n", path)
 	fmt.Printf("  addr = %s\n", cfg.Addr)
+	fmt.Printf("  mode = %s\n", cfg.Mode)
+	if cfg.Mode == shell.ModeServer {
+		fmt.Printf("  slots = %d\n", cfg.Slots)
+		fmt.Printf("  engine = %s\n", cfg.Engine.Path)
+		if len(cfg.Engine.Args) > 0 {
+			fmt.Printf("  engine.args = %s\n", strings.Join(cfg.Engine.Args, " "))
+		}
+	}
 	if cfg.Token != "" {
 		fmt.Println("  token = <set>")
 	}
-	printEnvLine("  env", cfg.Env)
-	// An unresolvable name here would only surface later as a shell that
-	// answers nothing, which is impossible to diagnose from a chess GUI.
-	if host := hostOf(cfg.Addr); host != "" && net.ParseIP(host) == nil {
-		if _, err := net.LookupHost(host); err != nil {
-			fmt.Fprintf(os.Stderr, "uci_shell init: warning: host %q does not resolve; the shell will fall back to local answers\n", host)
-			fmt.Fprintf(os.Stderr, "  use 127.0.0.1:%s if the gateway runs on this machine, or add \"127.0.0.1 %s\" to /etc/hosts\n",
-				portOf(cfg.Addr), host)
-		}
+	if len(cfg.Env) > 0 {
+		fmt.Printf("  env = %s\n", strings.Join(envkv.Names(cfg.Env), ", "))
 	}
 	fmt.Println("launch the shell with no arguments to use it.")
 }
 
-// hostOf extracts the host from addr, which may or may not carry a scheme.
-func hostOf(addr string) string {
-	s := addr
-	if after := strings.SplitN(s, "://", 2); len(after) == 2 {
-		s = after[1]
+// runConfig prints the effective configuration.
+func runConfig(args []string) {
+	fs := flag.NewFlagSet("uci_shell config", flag.ExitOnError)
+	configPath := fs.String("config", "", "path to read (default: beside the binary)")
+	_ = fs.Parse(args)
+
+	path := config.ResolveShellConfig(*configPath)
+	cfg, err := config.LoadShell(path)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "uci_shell config:", err)
+		os.Exit(1)
 	}
-	if i := strings.IndexAny(s, ":/"); i >= 0 {
-		s = s[:i]
+	if err := cfg.Validate(); err != nil {
+		fmt.Fprintln(os.Stderr, "uci_shell config:", err)
+		os.Exit(2)
 	}
-	return s
+	if path == "" {
+		fmt.Println("config = (none — defaults)")
+	} else {
+		fmt.Printf("config = %s\n", path)
+	}
+	fmt.Printf("addr = %s\n", cfg.Addr)
+	fmt.Printf("mode = %s\n", cfg.Mode)
+	if cfg.Mode == shell.ModeServer {
+		fmt.Printf("slots = %d\n", cfg.Slots)
+		fmt.Printf("engine.path = %s\n", cfg.Engine.Path)
+		if len(cfg.Engine.Args) > 0 {
+			fmt.Printf("engine.args = %s\n", strings.Join(cfg.Engine.Args, " "))
+		}
+		if len(cfg.Engine.Options) > 0 {
+			fmt.Printf("engine.options = %d entries\n", len(cfg.Engine.Options))
+		}
+	}
+	fmt.Printf("token = %s\n", redact(cfg.Token))
+	fmt.Printf("ping_interval = %s\n", cfg.PingInterval)
+	fmt.Printf("idle_timeout = %s\n", cfg.IdleTimeout)
 }
 
-// portOf extracts the port from addr, defaulting to the uci_net default.
-func portOf(addr string) string {
-	i := strings.LastIndex(addr, ":")
-	if i < 0 || i == len(addr)-1 {
-		return "11717"
+func redact(token string) string {
+	if token == "" {
+		return "(none)"
 	}
-	return addr[i+1:]
+	return "<set>"
 }
 
 // envFlags registers the repeatable -e KEY=VALUE flag.
@@ -226,12 +301,11 @@ func envFlags(fs *flag.FlagSet) *stringSlice {
 	return &v
 }
 
-// printEnvLine shows variable names only: values may hold proxy credentials.
-func printEnvLine(label string, entries []string) {
-	if len(entries) == 0 {
-		return
-	}
-	fmt.Printf("%s = %s\n", label, strings.Join(envkv.Names(entries), ", "))
+// stringSliceFlag registers a repeatable string flag.
+func stringSliceFlag(fs *flag.FlagSet, name, help string) *stringSlice {
+	var v stringSlice
+	fs.Var(&v, name, help)
+	return &v
 }
 
 // stringSlice is a flag.Value that appends on every occurrence.

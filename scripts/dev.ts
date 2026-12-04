@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 // Dev mode: run the Gateway (Go) with the web assets already built, plus a
-// Vite dev server with HMR that proxies /api and /ucinet to it.
+// Vite dev server with HMR that proxies /api and /uci_net to it.
 //   bun run dev
 import { $ } from "bun"
 

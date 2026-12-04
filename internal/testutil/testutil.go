@@ -1,5 +1,5 @@
 // Package testutil provides shared fixtures for uci_hub tests: a fake UCI
-// engine and helpers to start Node/Gateway servers and await their output.
+// engine and helpers to start a Gateway and await lines.
 package testutil
 
 import (
@@ -17,9 +17,9 @@ import (
 	"uci_hub/internal/gateway"
 )
 
-// fakeEngineSrc is a minimal UCI engine. It answers the handshake, tracks the
-// last position, and reports it as "info string state <position>" on go so
-// tests can assert that state was preserved across a restore.
+// fakeEngineSrc is a minimal UCI engine: handshake, options, a search that
+// reports depth lines and a bestmove, and a Pikafish-style bench whose summary
+// goes to stderr so tests can prove stderr reaches the client.
 const fakeEngineSrc = `#!/bin/sh
 if [ -n "${FAKE_ENGINE_PIDFILE:-}" ]; then echo $$ >> "$FAKE_ENGINE_PIDFILE"; fi
 pos="position startpos"
@@ -40,14 +40,11 @@ while IFS= read -r line; do
       printf 'info depth 1 score cp 12 nodes 100\n'
       printf 'info depth 2 score cp 24 nodes 400\n'
       printf 'info string state %s\n' "$pos"
-      # "bench" when the command asks for it, so a test can tell answers apart.
       case "$line" in *bench*) tag=1 ;; *) tag= ;; esac
       printf 'bestmove e2e4%s ponder e7e5\n' "$tag"
       ;;
     stop) printf 'bestmove e2e4\n' ;;
     bench)
-      # Pikafish-style bench: progress on stdout, the summary on stderr, and a
-      # pause so a scripted quit that follows immediately races the output.
       sleep 0.2
       printf 'info depth 1 score cp 12 nodes 100\n'
       printf 'bestmove e2e4 ponder e7e5\n'
@@ -74,8 +71,8 @@ func FakeEngine(t testing.TB) string {
 	return path
 }
 
-// DiscardLog returns a logger that drops everything unless UCI_HUB_TEST_LOG
-// is set, in which case logs go to stderr (handy when a test hangs).
+// DiscardLog returns a logger that drops everything unless UCI_HUB_TEST_LOG is
+// set, in which case logs go to stderr (handy when a test hangs).
 func DiscardLog() *slog.Logger {
 	if os.Getenv("UCI_HUB_TEST_LOG") != "" {
 		return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug}))
@@ -87,8 +84,22 @@ func DiscardLog() *slog.Logger {
 // stop function.
 func StartGateway(t testing.TB, cfg gateway.Config) (string, func()) {
 	t.Helper()
+	return StartGatewayWithState(t, cfg, "")
+}
+
+// StartGatewayWithState is StartGateway plus an admin state file.
+func StartGatewayWithState(t testing.TB, cfg gateway.Config, statePath string) (string, func()) {
+	t.Helper()
+	_, addr, stop := StartGatewayServer(t, cfg, statePath)
+	return addr, stop
+}
+
+// StartGatewayServer is StartGatewayWithState, returning the server too so a
+// test can install callbacks or inspect it.
+func StartGatewayServer(t testing.TB, cfg gateway.Config, statePath string) (*gateway.Server, string, func()) {
+	t.Helper()
 	cfg.Listen = "127.0.0.1:0"
-	srv, err := gateway.New(cfg, DiscardLog())
+	srv, err := gateway.NewWithState(cfg, DiscardLog(), statePath)
 	if err != nil {
 		t.Fatalf("testutil: new gateway: %v", err)
 	}
@@ -98,16 +109,17 @@ func StartGateway(t testing.TB, cfg gateway.Config) (string, func()) {
 		_ = srv.ListenAndServe(ctx)
 		close(done)
 	}()
-	addr := waitAddr(t, srv.Addr)
+	addr := WaitAddr(t, srv.Addr)
 	stop := func() {
 		cancel()
 		_ = srv.Close()
 		<-done
 	}
-	return addr, stop
+	return srv, addr, stop
 }
 
-func waitAddr(t testing.TB, fn func() string) string {
+// WaitAddr waits for fn to report a bound address and returns it.
+func WaitAddr(t testing.TB, fn func() string) string {
 	t.Helper()
 	var addr string
 	if !WaitFor(t, 5*time.Second, func() bool {
@@ -153,8 +165,7 @@ func WaitLine(ch <-chan string, d time.Duration, match func(string) bool) (strin
 }
 
 // CollectUntil reads lines until match returns true or the timeout expires,
-// returning everything read (including the matching line). ok reports whether
-// a match was found.
+// returning everything read (including the matching line).
 func CollectUntil(ch <-chan string, d time.Duration, match func(string) bool) (lines []string, ok bool) {
 	timer := time.NewTimer(d)
 	defer timer.Stop()
@@ -187,7 +198,7 @@ func WaitFor(t testing.TB, d time.Duration, cond func() bool) bool {
 	return cond()
 }
 
-// CountLines returns the number of lines in path (0 if missing).
+// CountLines returns the number of non-empty lines in path (0 if missing).
 func CountLines(path string) int {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -212,10 +223,4 @@ func FreeAddr(t testing.TB) string {
 	addr := ln.Addr().String()
 	_ = ln.Close()
 	return addr
-}
-
-// WaitAddr waits for fn to report a bound address and returns it.
-func WaitAddr(t testing.TB, fn func() string) string {
-	t.Helper()
-	return waitAddr(t, fn)
 }

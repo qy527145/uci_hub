@@ -3,6 +3,7 @@ package gateway_test
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -11,640 +12,413 @@ import (
 	"time"
 
 	"uci_hub/internal/gateway"
+	"uci_hub/internal/link"
 	"uci_hub/internal/protocol"
-	"uci_hub/internal/remote"
 	"uci_hub/internal/testutil"
 	"uci_hub/internal/transport"
-	"uci_hub/internal/uci"
 )
 
-func dial(t *testing.T, addr string) *remote.Client {
+// dialConsumer plugs a consumer port into the gateway.
+func dialConsumer(t *testing.T, addr string) *link.Link {
 	t.Helper()
-	c, err := remote.Dial(context.Background(), transport.WS{}, addr, remote.Config{
-		Client:       "shell",
-		PingInterval: time.Second,
-		IdleTimeout:  5 * time.Second,
-	})
+	l, err := link.Dial(context.Background(), transport.WS{},
+		transport.WithPath(addr, transport.ClientWSPath), link.DialConfig{
+			Role:         protocol.RoleConsumer,
+			PingInterval: time.Second,
+			IdleTimeout:  5 * time.Second,
+		})
 	if err != nil {
-		t.Fatalf("dial: %v", err)
+		t.Fatalf("dial consumer: %v", err)
 	}
-	t.Cleanup(c.Kill)
-	return c
+	t.Cleanup(func() { _ = l.Close() })
+	return l
 }
 
-// startEngineGateway starts a Gateway that spawns the fake engine locally. A
-// Gateway with engine.path set is exactly what the retired node profile was.
-func startEngineGateway(t *testing.T, enginePath string, extraEnv ...string) (string, func()) {
+// dialProvider plugs a provider port in and serves commands with handle until
+// ctx ends.
+func dialProvider(t *testing.T, addr, node string, capacity int, handle func(line string) []string) *link.Link {
+	t.Helper()
+	l, err := link.Dial(context.Background(), transport.WS{},
+		transport.WithPath(addr, transport.ClientWSPath), link.DialConfig{
+			Role:         protocol.RoleProvider,
+			NodeID:       node,
+			Capacity:     capacity,
+			PingInterval: time.Second,
+			IdleTimeout:  5 * time.Second,
+		})
+	if err != nil {
+		t.Fatalf("dial provider: %v", err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	if handle != nil {
+		go func() {
+			for {
+				select {
+				case <-l.Done():
+					return
+				case line, ok := <-l.Commands():
+					if !ok {
+						return
+					}
+					for _, out := range handle(line) {
+						if err := l.SendOutput(out); err != nil {
+							return
+						}
+					}
+				}
+			}
+		}()
+	}
+	return l
+}
+
+func expectLine(t *testing.T, ch <-chan string, d time.Duration, match func(string) bool) string {
+	t.Helper()
+	line, ok := testutil.CollectUntil(ch, d, match)
+	if !ok || len(line) == 0 {
+		t.Fatalf("expected matching line within %s, got %v", d, line)
+	}
+	return line[len(line)-1]
+}
+
+// startEngineGateway starts a Gateway that spawns the fake engine locally.
+func startEngineGateway(t *testing.T, enginePath string, max int) (string, func()) {
 	t.Helper()
 	cfg := gateway.DefaultConfig()
-	cfg.Engine = gateway.EngineConfig{
+	cfg.Engines = []gateway.EngineConfig{{
 		Path:         enginePath,
-		MaxSessions:  8,
-		Env:          extraEnv,
+		MaxSessions:  max,
 		ReadyTimeout: 5 * time.Second,
-	}
-	cfg.Policy.ResumeWindow = 2
+	}}
 	return testutil.StartGateway(t, cfg)
 }
 
-// fullOf dials a consumer and returns the full count WELCOME reported.
-func fullOf(t *testing.T, addr string) int {
-	t.Helper()
-	c := dial(t, addr)
-	n := c.Full()
-	c.Close()
-	return n
-}
-
-func TestWelcomeReportsWaitingConsumers(t *testing.T) {
-	cfg := gateway.DefaultConfig()
-	cfg.Listen = "127.0.0.1:0"
-	cfg.Engine = gateway.EngineConfig{Path: testutil.FakeEngine(t), MaxSessions: 2, ReadyTimeout: 5 * time.Second}
-	// Queue instead of failing, so the extra consumers sit waiting.
-	cfg.Policy.Allocation = "queue"
-	cfg.Policy.QueueTimeout = 5
-	addr, stop := testutil.StartGateway(t, cfg)
+func TestLocalEnginePassesThrough(t *testing.T) {
+	addr, stop := startEngineGateway(t, testutil.FakeEngine(t), 4)
 	defer stop()
 
-	// Take the engine's two seats and keep them: a session holds its backend
-	// until it closes.
-	busy := []*remote.Client{dial(t, addr), dial(t, addr)}
-	for _, c := range busy {
-		c.Send("go depth 1")
-		if _, ok := testutil.WaitLine(c.Lines(), 3*time.Second, uci.IsBestMove); !ok {
-			t.Fatal("first search did not finish")
-		}
+	l := dialConsumer(t, addr)
+	out := l.Outputs()
+
+	if err := l.Send("uci"); err != nil {
+		t.Fatalf("send uci: %v", err)
 	}
-	if n := fullOf(t, addr); n != 2 {
-		t.Fatalf("full = %d with both seats held, want 2", n)
+	expectLine(t, out, 5*time.Second, func(s string) bool { return s == "uciok" })
+
+	if err := l.Send("isready"); err != nil {
+		t.Fatalf("send isready: %v", err)
 	}
-	for _, c := range busy {
-		c.Close()
+	expectLine(t, out, 5*time.Second, func(s string) bool { return s == "readyok" })
+
+	if err := l.Send("position startpos moves e2e4"); err != nil {
+		t.Fatalf("send position: %v", err)
 	}
-	time.Sleep(200 * time.Millisecond)
-	if n := fullOf(t, addr); n != 0 {
-		t.Fatalf("full = %d after the seats were released, want 0", n)
+	if err := l.Send("go depth 2"); err != nil {
+		t.Fatalf("send go: %v", err)
 	}
+	expectLine(t, out, 5*time.Second, func(s string) bool { return strings.HasPrefix(s, "bestmove e2e4") })
 }
 
-func gatewayCfg(backends ...gateway.BackendConfig) gateway.Config {
-	cfg := gateway.DefaultConfig()
-	cfg.Backends = backends
-	cfg.Policy.ResumeWindow = 2
-	return cfg
-}
-
-func TestGatewayPassthroughAndResume(t *testing.T) {
-	pidFile := filepath.Join(t.TempDir(), "pids")
-	gwAddr, stopGW := startEngineGateway(t, testutil.FakeEngine(t), "FAKE_ENGINE_PIDFILE="+pidFile)
-	defer stopGW()
-
-	a := dial(t, gwAddr)
-	a.Send("uci")
-	got, ok := testutil.CollectUntil(a.Lines(), 3*time.Second, uci.IsUCIOK)
-	if !ok || !contains(got, "id name FakeFish") {
-		t.Fatalf("gateway did not pass the handshake through: %q", got)
-	}
-	a.Send("position startpos moves e2e4")
-	a.Send("go depth 2")
-	if _, ok := testutil.WaitLine(a.Lines(), 3*time.Second, uci.IsBestMove); !ok {
-		t.Fatal("no bestmove through gateway")
-	}
-	lastSeq := a.LastSeq()
-	if lastSeq == 0 {
-		t.Fatal("gateway did not assign sequence numbers")
-	}
-	if n := testutil.CountLines(pidFile); n != 1 {
-		t.Fatalf("engines started = %d, want 1", n)
-	}
-
-	// Simulate a network drop, then resume within the window. The engine must
-	// be retained.
-	sessionID := a.SessionID()
-	a.Kill()
-	b := dial(t, gwAddr)
-	resumed, err := b.Resume(sessionID, lastSeq)
-	if err != nil {
-		t.Fatalf("resume: %v", err)
-	}
-	if !resumed {
-		t.Fatal("expected RESUME_OK within the window")
-	}
-	b.Send("go depth 1")
-	line, ok := testutil.WaitLine(b.Lines(), 3*time.Second, func(s string) bool {
-		return strings.Contains(s, "info string state position startpos moves e2e4")
-	})
-	if !ok {
-		t.Fatalf("state lost on resume, got %q", line)
-	}
-	if n := testutil.CountLines(pidFile); n != 1 {
-		t.Fatalf("resume started a new engine (pids=%d), want retention", n)
-	}
-
-	// After the window expires the session is collected, and a replay must
-	// rebuild the position on a fresh engine.
-	lastSeq = b.LastSeq()
-	sessionID = b.SessionID()
-	b.Kill()
-	time.Sleep(2500 * time.Millisecond)
-
-	c := dial(t, gwAddr)
-	resumed, err = c.Resume(sessionID, lastSeq)
-	if err != nil {
-		t.Fatalf("resume after expiry: %v", err)
-	}
-	if resumed {
-		t.Fatal("expected RESUME_MISS after the window")
-	}
-	state := protocol.State{Position: "position startpos moves d2d4 d7d5"}
-	if err := c.Replay(state); err != nil {
-		t.Fatalf("replay: %v", err)
-	}
-	c.Send("go depth 1")
-	line, ok = testutil.WaitLine(c.Lines(), 3*time.Second, func(s string) bool {
-		return strings.Contains(s, "info string state position startpos moves d2d4 d7d5")
-	})
-	if !ok {
-		t.Fatalf("replayed state missing, got %q", line)
-	}
-}
-
-func TestGatewayFailsOverBetweenBackends(t *testing.T) {
-	pid1 := filepath.Join(t.TempDir(), "pids1")
-	pid2 := filepath.Join(t.TempDir(), "pids2")
-	n1, stop1 := startEngineGateway(t, testutil.FakeEngine(t), "FAKE_ENGINE_PIDFILE="+pid1)
-	n2, stop2 := startEngineGateway(t, testutil.FakeEngine(t), "FAKE_ENGINE_PIDFILE="+pid2)
-	defer stop2()
-
-	gwAddr, stopGW := testutil.StartGateway(t, gatewayCfg(
-		gateway.BackendConfig{Addr: n1},
-		gateway.BackendConfig{Addr: n2},
-	))
-	defer stopGW()
-
-	c := dial(t, gwAddr)
-	c.Send("position startpos moves c2c4")
-	c.Send("go depth 1")
-	if _, ok := testutil.WaitLine(c.Lines(), 3*time.Second, uci.IsBestMove); !ok {
-		t.Fatal("no first bestmove")
-	}
-
-	stop1()
-
-	deadline := time.Now().Add(8 * time.Second)
-	for time.Now().Before(deadline) {
-		c.Send("go depth 1")
-		line, ok := testutil.WaitLine(c.Lines(), 800*time.Millisecond, func(s string) bool {
-			return strings.Contains(s, "info string state position startpos moves c2c4")
-		})
-		if ok {
-			if _, ok := testutil.WaitLine(c.Lines(), 2*time.Second, uci.IsBestMove); !ok {
-				t.Fatalf("restored backend did not search: %q", line)
-			}
-			if testutil.CountLines(pid2) == 0 {
-				t.Fatal("failover did not use the second backend")
-			}
-			return
-		}
-	}
-	t.Fatal("session was not restored on the surviving backend")
-}
-
-func TestGatewayBillingRecordsUsage(t *testing.T) {
-	usageFile := filepath.Join(t.TempDir(), "usage.jsonl")
-	cfg := gateway.DefaultConfig()
-	cfg.Engine = gateway.EngineConfig{Path: testutil.FakeEngine(t), MaxSessions: 8}
-	cfg.Billing = gateway.BillingConfig{Enabled: true, Metering: "duration", File: usageFile}
-	addr, stop := testutil.StartGateway(t, cfg)
+func TestEngineStderrReachesClient(t *testing.T) {
+	addr, stop := startEngineGateway(t, testutil.FakeEngine(t), 4)
 	defer stop()
 
-	c := dial(t, addr)
-	c.Send("position startpos")
-	c.Send("go depth 1")
-	if _, ok := testutil.WaitLine(c.Lines(), 3*time.Second, uci.IsBestMove); !ok {
-		t.Fatal("no bestmove")
+	l := dialConsumer(t, addr)
+	if err := l.Send("bench"); err != nil {
+		t.Fatalf("send bench: %v", err)
 	}
-	_ = c.Close()
+	line := expectLine(t, l.Outputs(), 5*time.Second, func(s string) bool {
+		return strings.Contains(s, "Nodes searched")
+	})
+	if !strings.Contains(line, "100") {
+		t.Fatalf("stderr line = %q", line)
+	}
+}
 
-	if !testutil.WaitFor(t, 3*time.Second, func() bool {
-		data, err := os.ReadFile(usageFile)
-		return err == nil && strings.Contains(string(data), `"go_count":1`) && strings.Contains(string(data), `"best_moves":1`)
+func TestNoComputeIsReported(t *testing.T) {
+	addr, stop := testutil.StartGateway(t, gateway.DefaultConfig())
+	defer stop()
+
+	l := dialConsumer(t, addr)
+	if err := l.Send("go depth 1"); err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	line := expectLine(t, l.Outputs(), 5*time.Second, func(s string) bool {
+		return strings.Contains(s, "no compute available")
+	})
+	if !strings.HasPrefix(line, "info string") {
+		t.Fatalf("notice = %q", line)
+	}
+}
+
+func TestProviderSlotServesSession(t *testing.T) {
+	addr, stop := testutil.StartGateway(t, gateway.DefaultConfig())
+	defer stop()
+
+	node := "compute-1"
+	dialProvider(t, addr, node, 2, func(line string) []string {
+		switch {
+		case line == "uci":
+			return []string{"id name RemoteFish", "uciok"}
+		case line == "isready":
+			return []string{"readyok"}
+		case strings.HasPrefix(line, "go"):
+			return []string{"info depth 1", "bestmove e2e4 from-provider"}
+		}
+		return nil
+	})
+
+	// Wait until the slot is parked and visible in the status feed.
+	if !testutil.WaitFor(t, 5*time.Second, func() bool {
+		return len(statusOf(t, addr).Sources) == 1 && statusOf(t, addr).Sources[0].Parked == 1
 	}) {
-		data, _ := os.ReadFile(usageFile)
-		t.Fatalf("usage not recorded: %q", data)
+		t.Fatalf("provider slot never parked: %+v", statusOf(t, addr).Sources)
+	}
+
+	l := dialConsumer(t, addr)
+	out := l.Outputs()
+	if err := l.Send("uci"); err != nil {
+		t.Fatalf("send uci: %v", err)
+	}
+	expectLine(t, out, 5*time.Second, func(s string) bool { return s == "id name RemoteFish" })
+	if err := l.Send("go depth 1"); err != nil {
+		t.Fatalf("send go: %v", err)
+	}
+	expectLine(t, out, 5*time.Second, func(s string) bool { return s == "bestmove e2e4 from-provider" })
+
+	if !testutil.WaitFor(t, 5*time.Second, func() bool {
+		s := statusOf(t, addr)
+		return len(s.Sources) == 1 && s.Sources[0].Load == 1
+	}) {
+		t.Fatalf("provider load not recorded: %+v", statusOf(t, addr).Sources)
 	}
 }
 
-func contains(lines []string, want string) bool {
-	for _, line := range lines {
-		if line == want {
-			return true
+func TestProviderDisconnectEndsSession(t *testing.T) {
+	addr, stop := testutil.StartGateway(t, gateway.DefaultConfig())
+	defer stop()
+
+	prov := dialProvider(t, addr, "doomed", 1, func(line string) []string {
+		if line == "isready" {
+			return []string{"readyok"}
 		}
-	}
-	return false
-}
-
-func TestGatewayCascade(t *testing.T) {
-	gwB, stopB := startEngineGateway(t, testutil.FakeEngine(t))
-	defer stopB()
-
-	// Gateway A's backend is Gateway B: the Shell-style cascade path.
-	gwA, stopA := testutil.StartGateway(t, gatewayCfg(gateway.BackendConfig{Addr: gwB}))
-	defer stopA()
-
-	c := dial(t, gwA)
-	c.Send("uci")
-	got, ok := testutil.CollectUntil(c.Lines(), 5*time.Second, uci.IsUCIOK)
-	if !ok || !contains(got, "id name FakeFish") {
-		t.Fatalf("cascade handshake failed: %q", got)
-	}
-	c.Send("position startpos moves a2a4")
-	c.Send("go depth 1")
-	if _, ok := testutil.WaitLine(c.Lines(), 5*time.Second, func(s string) bool {
-		return strings.Contains(s, "info string state position startpos moves a2a4")
-	}); !ok {
-		t.Fatal("cascade did not reach the engine")
-	}
-	if _, ok := testutil.WaitLine(c.Lines(), 5*time.Second, uci.IsBestMove); !ok {
-		t.Fatal("no bestmove through cascade")
-	}
-}
-
-func TestGatewayPoolPrewarmsBackends(t *testing.T) {
-	pidFile := filepath.Join(t.TempDir(), "pids")
-	cfg := gateway.DefaultConfig()
-	cfg.Engine = gateway.EngineConfig{
-		Path:         testutil.FakeEngine(t),
-		MaxSessions:  8,
-		Env:          []string{"FAKE_ENGINE_PIDFILE=" + pidFile},
-		ReadyTimeout: 5 * time.Second,
-	}
-	cfg.Policy.Lifecycle = "pool"
-	cfg.Policy.PoolSize = 1
-	gwAddr, stopGW := testutil.StartGateway(t, cfg)
-	defer stopGW()
-
-	if !testutil.WaitFor(t, 5*time.Second, func() bool { return testutil.CountLines(pidFile) == 1 }) {
-		t.Fatalf("pool did not prewarm an engine (pids=%d)", testutil.CountLines(pidFile))
-	}
-
-	c := dial(t, gwAddr)
-	c.Send("position startpos moves h2h4")
-	c.Send("go depth 1")
-	if _, ok := testutil.WaitLine(c.Lines(), 5*time.Second, uci.IsBestMove); !ok {
-		t.Fatal("pooled session did not search")
-	}
-	if n := testutil.CountLines(pidFile); n != 1 {
-		t.Fatalf("pooled session started another engine (pids=%d)", n)
-	}
-}
-
-func TestGatewayShellBackendSlot(t *testing.T) {
-	cfg := gatewayCfg(gateway.BackendConfig{Addr: "unused:1"})
-	// Use the fake engine as a stand-in for Shell_g: the Gateway only sees a
-	// UCI stdio process and cannot tell what is behind it.
-	cfg.Policy.ShellPath = testutil.FakeEngine(t)
-	gwAddr, stopGW := testutil.StartGateway(t, cfg)
-	defer stopGW()
-
-	c := dial(t, gwAddr)
-	c.Send("uci")
-	got, ok := testutil.CollectUntil(c.Lines(), 5*time.Second, uci.IsUCIOK)
-	if !ok || !contains(got, "id name FakeFish") {
-		t.Fatalf("stdio backend handshake failed: %q", got)
-	}
-	c.Send("position startpos moves b1c3")
-	c.Send("go depth 1")
-	if _, ok := testutil.WaitLine(c.Lines(), 5*time.Second, func(s string) bool {
-		return strings.Contains(s, "info string state position startpos moves b1c3")
-	}); !ok {
-		t.Fatal("stdio backend did not receive the position")
-	}
-	if _, ok := testutil.WaitLine(c.Lines(), 5*time.Second, uci.IsBestMove); !ok {
-		t.Fatal("no bestmove from stdio backend")
-	}
-}
-
-func TestGatewayRejectsHopLimit(t *testing.T) {
-	gwAddr, stopGW := testutil.StartGateway(t, gatewayCfg())
-	defer stopGW()
-
-	_, err := remote.Dial(context.Background(), transport.WS{}, gwAddr, remote.Config{
-		Client:       "gateway",
-		Hops:         2, // default max_hops is 1
-		PingInterval: time.Second,
-		IdleTimeout:  5 * time.Second,
+		return nil
 	})
-	if err == nil || !strings.Contains(err.Error(), "hop limit") {
-		t.Fatalf("err = %v, want hop limit rejection", err)
+	if !testutil.WaitFor(t, 5*time.Second, func() bool {
+		s := statusOf(t, addr)
+		return len(s.Sources) == 1 && s.Sources[0].Parked == 1
+	}) {
+		t.Fatalf("provider slot never parked")
+	}
+
+	l := dialConsumer(t, addr)
+	if err := l.Send("isready"); err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	expectLine(t, l.Outputs(), 5*time.Second, func(s string) bool { return s == "readyok" })
+
+	_ = prov.Close()
+	line := expectLine(t, l.Outputs(), 5*time.Second, func(s string) bool {
+		return strings.Contains(s, "compute lost")
+	})
+	if !strings.HasPrefix(line, "info string") {
+		t.Fatalf("notice = %q", line)
+	}
+	select {
+	case <-l.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("consumer link should close when compute is lost")
 	}
 }
 
-// startGatewayServer starts a Gateway at a chosen address and returns the
-// server handle so tests can call ProbeAll / ProbeBackendNow directly.
-func startGatewayServer(t *testing.T, cfg gateway.Config) (*gateway.Server, string, func()) {
-	t.Helper()
-	srv, err := gateway.New(cfg, testutil.DiscardLog())
-	if err != nil {
-		t.Fatalf("new gateway: %v", err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		_ = srv.ListenAndServe(ctx)
-		close(done)
-	}()
-	addr := testutil.WaitAddr(t, srv.Addr)
-	return srv, addr, func() {
-		cancel()
-		_ = srv.Close()
-		<-done
-	}
-}
-
-func backendList(t *testing.T, base string) []gateway.BackendStatus {
-	t.Helper()
-	res, err := http.Get(base + "/api/backends")
-	if err != nil {
-		t.Fatalf("get backends: %v", err)
-	}
-	defer res.Body.Close()
-	var list []gateway.BackendStatus
-	if err := json.NewDecoder(res.Body).Decode(&list); err != nil {
-		t.Fatalf("decode backends: %v", err)
-	}
-	return list
-}
-
-func findBackend(list []gateway.BackendStatus, addr string) (gateway.BackendStatus, bool) {
-	for _, b := range list {
-		if b.Addr == addr {
-			return b, true
-		}
-	}
-	return gateway.BackendStatus{}, false
-}
-
-func TestGatewayProbesBackends(t *testing.T) {
-	listen := testutil.FreeAddr(t)
+func TestAdminEngineAndProviderState(t *testing.T) {
+	statePath := filepath.Join(t.TempDir(), "gateway-state.json")
 	enginePath := testutil.FakeEngine(t)
 
-	cfgA := gateway.DefaultConfig()
-	cfgA.Listen = listen
-	cfgA.Engine = gateway.EngineConfig{Path: enginePath, MaxSessions: 8, ReadyTimeout: 5 * time.Second}
-	_, gwA, stopA := startGatewayServer(t, cfgA)
+	server, addr, stop := testutil.StartGatewayServer(t, gateway.DefaultConfig(), statePath)
+	var persisted gateway.Config
+	server.SetPersist(func(c gateway.Config) { persisted = c })
+	if statusOf(t, addr).Addr == "" {
+		t.Fatal("status has no address")
+	}
 
-	cfgB := gatewayCfg(gateway.BackendConfig{Addr: gwA})
-	cfgB.Listen = "127.0.0.1:0"
-	cfgB.Policy.HealthInterval = 1
-	srvB, gwB, stopB := startGatewayServer(t, cfgB)
-	defer stopB()
-	defer stopA()
+	// Enable the local engine through the API.
+	body := `[{"path":"` + enginePath + `","max_sessions":2}]`
+	req, _ := http.NewRequest(http.MethodPut, "http://"+addr+"/api/engines", strings.NewReader(body))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("PUT engine: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT engine status = %d", resp.StatusCode)
+	}
+	if got := statusOf(t, addr); len(got.Sources) != 1 || got.Sources[0].Kind != "engine" || !got.Sources[0].Available {
+		t.Fatalf("engine source = %+v", got.Sources)
+	}
+	// The console edit is written back through the persist callback, which is
+	// what main wires to config.WriteGatewayConfig.
+	if len(persisted.Engines) != 1 || persisted.Engines[0].Path != enginePath || persisted.Engines[0].MaxSessions != 2 {
+		t.Fatalf("persisted engines = %+v", persisted.Engines)
+	}
+	if got := server.Engines(); len(got) != 1 || got[0].Path != enginePath {
+		t.Fatalf("in-memory engines = %+v", got)
+	}
+	stop()
+}
 
-	base := "http://" + gwB
+func TestProviderTogglePersists(t *testing.T) {
+	statePath := filepath.Join(t.TempDir(), "state.json")
+	addr, stop := testutil.StartGatewayWithState(t, gateway.DefaultConfig(), statePath)
+	defer stop()
+
+	dialProvider(t, addr, "node-a", 1, nil)
 	if !testutil.WaitFor(t, 5*time.Second, func() bool {
-		b, ok := findBackend(backendList(t, base), gwA)
-		return ok && b.Healthy && b.LastProbe != ""
+		s := statusOf(t, addr)
+		return len(s.Sources) == 1 && s.Sources[0].Enabled
 	}) {
-		t.Fatalf("backend was not probed: %+v", backendList(t, base))
+		t.Fatalf("provider never joined: %+v", statusOf(t, addr).Sources)
 	}
 
-	// Three consecutive failures mark the backend down.
-	stopA()
-	ctx := context.Background()
-	for i := 0; i < 3; i++ {
-		_ = srvB.ProbeBackendNow(ctx, gwA)
+	req, _ := http.NewRequest(http.MethodPatch,
+		"http://"+addr+"/api/providers?node=node-a", strings.NewReader(`{"disabled":true}`))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("PATCH provider: %v", err)
 	}
-	b, ok := findBackend(backendList(t, base), gwA)
-	if !ok || b.Healthy {
-		t.Fatalf("backend should be unhealthy after 3 failed probes: %+v", b)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("PATCH status = %d", resp.StatusCode)
+	}
+	if !testutil.WaitFor(t, 5*time.Second, func() bool {
+		s := statusOf(t, addr)
+		return len(s.Sources) == 1 && !s.Sources[0].Enabled
+	}) {
+		t.Fatalf("provider stayed enabled")
 	}
 
-	// A fresh gateway on the same address brings it back with one probe.
-	cfgA2 := gateway.DefaultConfig()
-	cfgA2.Listen = listen
-	cfgA2.Engine = cfgA.Engine
-	_, gwA2, stopA2 := startGatewayServer(t, cfgA2)
-	defer stopA2()
-	if gwA2 != gwA {
-		t.Fatalf("replacement bound %s, want %s", gwA2, gwA)
+	data, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatalf("state file: %v", err)
 	}
-	if err := srvB.ProbeBackendNow(ctx, gwA); err != nil {
-		t.Fatalf("probe after recovery: %v", err)
-	}
-	b, _ = findBackend(backendList(t, base), gwA)
-	if !b.Healthy || b.LastError != "" {
-		t.Fatalf("backend should be healthy again: %+v", b)
+	if !strings.Contains(string(data), "node-a") {
+		t.Fatalf("state file does not remember the choice: %s", data)
 	}
 }
 
-func TestGatewayProviderServesCompute(t *testing.T) {
-	pidFile := filepath.Join(t.TempDir(), "pids")
-
-	cfgA := gateway.DefaultConfig()
-	cfgA.Listen = "127.0.0.1:0"
-	cfgA.Policy.HealthInterval = 1
-	srvA, gwA, stopA := startGatewayServer(t, cfgA)
-	defer stopA()
-	_ = srvA
-
-	cfgB := gateway.DefaultConfig()
-	cfgB.Listen = "127.0.0.1:0"
-	cfgB.Engine = gateway.EngineConfig{
-		Path:         testutil.FakeEngine(t),
-		MaxSessions:  4,
-		Env:          []string{"FAKE_ENGINE_PIDFILE=" + pidFile},
-		ReadyTimeout: 5 * time.Second,
-	}
-	cfgB.Upstream = gateway.UpstreamConfig{URL: "ws://" + gwA, Mode: "provider", Interval: 200 * time.Millisecond}
-	_, _, stopB := startGatewayServer(t, cfgB)
-	defer stopB()
-
-	base := "http://" + gwA
-	if !testutil.WaitFor(t, 10*time.Second, func() bool {
-		list := backendList(t, base)
-		for _, b := range list {
-			if b.Provider && b.Slots > 0 {
-				return true
-			}
-		}
-		return false
-	}) {
-		t.Fatalf("provider compute did not appear: %+v", backendList(t, base))
-	}
-
-	// A session routed through the upstream must reach the registrant's engine.
-	c := dial(t, gwA)
-	c.Send("position startpos moves e2e4")
-	c.Send("go depth 1")
-	if _, ok := testutil.WaitLine(c.Lines(), 5*time.Second, func(s string) bool {
-		return strings.Contains(s, "info string state position startpos moves e2e4")
-	}); !ok {
-		t.Fatal("session did not reach the registered engine")
-	}
-	if _, ok := testutil.WaitLine(c.Lines(), 5*time.Second, uci.IsBestMove); !ok {
-		t.Fatal("no bestmove from registered compute")
-	}
-	if n := testutil.CountLines(pidFile); n != 1 {
-		t.Fatalf("registered engine count = %d, want 1", n)
-	}
-}
-
-// startProviderCompute starts a compute Gateway that dials hub as a provider
-// and returns a stop function.
-func startProviderCompute(t *testing.T, hub, listen string, maxSessions int, pidFile string) func() {
+func statusOf(t *testing.T, addr string) gateway.StatusSnapshot {
 	t.Helper()
+	resp, err := http.Get("http://" + addr + "/api/status")
+	if err != nil {
+		t.Fatalf("GET status: %v", err)
+	}
+	defer resp.Body.Close()
+	var snap gateway.StatusSnapshot
+	if err := json.NewDecoder(resp.Body).Decode(&snap); err != nil {
+		t.Fatalf("decode status: %v", err)
+	}
+	return snap
+}
+
+func TestMultipleEnginesAndToggles(t *testing.T) {
+	engineA := testutil.FakeEngine(t)
+	engineB := testutil.FakeEngine(t)
 	cfg := gateway.DefaultConfig()
-	cfg.Listen = listen
-	cfg.Engine = gateway.EngineConfig{
-		Path:         testutil.FakeEngine(t),
-		MaxSessions:  maxSessions,
-		Env:          []string{"FAKE_ENGINE_PIDFILE=" + pidFile},
-		ReadyTimeout: 5 * time.Second,
+	cfg.Engines = []gateway.EngineConfig{
+		{ID: "alpha", Path: engineA, MaxSessions: 1, ReadyTimeout: 5 * time.Second},
+		{ID: "beta", Path: engineB, MaxSessions: 1, ReadyTimeout: 5 * time.Second},
 	}
-	cfg.Upstream = gateway.UpstreamConfig{
-		URL:      "ws://" + hub,
-		Mode:     "provider",
-		Interval: 100 * time.Millisecond,
-	}
-	_, _, stop := startGatewayServer(t, cfg)
-	return stop
-}
+	addr, stop := testutil.StartGateway(t, cfg)
+	defer stop()
 
-func waitProviderSlots(t *testing.T, hub string, want int) {
-	t.Helper()
-	if !testutil.WaitFor(t, 10*time.Second, func() bool {
-		for _, b := range backendList(t, "http://"+hub) {
-			if b.Provider && b.Slots >= want {
-				return true
+	// Two consumers fill the two engines, one each.
+	c1 := dialConsumer(t, addr)
+	c2 := dialConsumer(t, addr)
+	if !testutil.WaitFor(t, 5*time.Second, func() bool {
+		s := statusOf(t, addr)
+		if len(s.Sources) != 2 || s.Sources[0].Load != 1 || s.Sources[1].Load != 1 || len(s.Sessions) != 2 {
+			return false
+		}
+		for _, x := range s.Sessions {
+			if x.Backend == "" {
+				return false
+			}
+		}
+		return true
+	}) {
+		t.Fatalf("engines not both bound: %+v / %+v", statusOf(t, addr).Sources, statusOf(t, addr).Sessions)
+	}
+	bound := map[string]bool{}
+	for _, x := range statusOf(t, addr).Sessions {
+		bound[x.Backend] = true
+	}
+	if !bound["engine:alpha"] || !bound["engine:beta"] {
+		t.Fatalf("sessions bound to %v", bound)
+	}
+	_ = c1
+
+	// Disable beta; a third consumer must not get its seat.
+	putEngines(t, addr, `[
+	  {"id":"alpha","path":"`+engineA+`","max_sessions":1},
+	  {"id":"beta","path":"`+engineB+`","max_sessions":1,"disabled":true}
+	]`)
+	c3 := dialConsumer(t, addr)
+	if err := c3.Send("go depth 1"); err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	expectLine(t, c3.Outputs(), 5*time.Second, func(s string) bool {
+		return strings.Contains(s, "no compute available")
+	})
+
+	// Free beta's only seat, then re-enable it: an existing session keeps the
+	// engine it was bound to, so the seat only comes back when c2 leaves.
+	_ = c2.Close()
+	if !testutil.WaitFor(t, 5*time.Second, func() bool {
+		for _, x := range statusOf(t, addr).Sources {
+			if x.Kind == "engine" && x.ID == "beta" {
+				return x.Load == 0
 			}
 		}
 		return false
 	}) {
-		t.Fatalf("provider slots did not reach %d: %+v", want, backendList(t, "http://"+hub))
+		t.Fatalf("beta seat never released: %+v", statusOf(t, addr).Sources)
+	}
+	putEngines(t, addr, `[
+	  {"id":"alpha","path":"`+engineA+`","max_sessions":1},
+	  {"id":"beta","path":"`+engineB+`","max_sessions":1}
+	]`)
+	if err := c3.Send("isready"); err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	expectLine(t, c3.Outputs(), 5*time.Second, func(s string) bool { return s == "readyok" })
+}
+
+func TestEngineListRejectsMissingBinary(t *testing.T) {
+	addr, stop := testutil.StartGateway(t, gateway.DefaultConfig())
+	defer stop()
+
+	req, _ := http.NewRequest(http.MethodPut, "http://"+addr+"/api/engines",
+		strings.NewReader(`[{"path":"/nonexistent/engine"}]`))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("PUT engines: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", resp.StatusCode)
 	}
 }
 
-// A provider link is one session slot. With allocation=queue the second
-// session waits for the compute node to dial a fresh link rather than failing.
-func TestGatewayProviderSlotsQueue(t *testing.T) {
-	cfgA := gateway.DefaultConfig()
-	cfgA.Listen = "127.0.0.1:0"
-	cfgA.Policy.Allocation = "queue"
-	cfgA.Policy.QueueTimeout = 15
-	_, gwA, stopA := startGatewayServer(t, cfgA)
-	defer stopA()
-
-	pidFile := filepath.Join(t.TempDir(), "pids")
-	stopB := startProviderCompute(t, gwA, "127.0.0.1:0", 1, pidFile)
-	defer stopB()
-	waitProviderSlots(t, gwA, 1)
-
-	a := dial(t, gwA)
-	a.Send("position startpos moves e2e4")
-	a.Send("go depth 1")
-	if _, ok := testutil.WaitLine(a.Lines(), 5*time.Second, uci.IsBestMove); !ok {
-		t.Fatal("first session did not reach the provider")
+func putEngines(t *testing.T, addr, body string) {
+	t.Helper()
+	req, _ := http.NewRequest(http.MethodPut, "http://"+addr+"/api/engines", strings.NewReader(body))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("PUT engines: %v", err)
 	}
-
-	// The only slot is consumed; a second session queues until the provider
-	// replaces the link after the first one ends.
-	b := dial(t, gwA)
-	b.Send("go depth 1")
-	time.Sleep(400 * time.Millisecond)
-	_ = a.Close()
-
-	if _, ok := testutil.WaitLine(b.Lines(), 15*time.Second, uci.IsBestMove); !ok {
-		t.Fatal("queued session did not run once a slot came back")
-	}
-	if n := testutil.CountLines(pidFile); n < 2 {
-		t.Fatalf("provider served %d engines, want at least 2 (one per slot)", n)
-	}
-}
-
-// When the provider disappears mid-session the hub reports the loss and, once
-// the same node reconnects, the next command replays the snapshot on a fresh
-// link.
-func TestGatewayProviderLinkLossRecovers(t *testing.T) {
-	hubListen := testutil.FreeAddr(t)
-	cfgA := gateway.DefaultConfig()
-	cfgA.Listen = hubListen
-	_, gwA, stopA := startGatewayServer(t, cfgA)
-	defer stopA()
-
-	computeListen := testutil.FreeAddr(t)
-	pidFile := filepath.Join(t.TempDir(), "pids")
-	stopB := startProviderCompute(t, gwA, computeListen, 1, pidFile)
-	waitProviderSlots(t, gwA, 1)
-
-	c := dial(t, gwA)
-	c.Send("position startpos moves d2d4")
-	c.Send("go depth 1")
-	if _, ok := testutil.WaitLine(c.Lines(), 5*time.Second, uci.IsBestMove); !ok {
-		t.Fatal("session did not reach the provider")
-	}
-
-	stopB()
-	if _, ok := testutil.WaitLine(c.Lines(), 8*time.Second, func(s string) bool {
-		return strings.Contains(s, "backend unavailable")
-	}); !ok {
-		t.Fatal("hub did not report the provider loss")
-	}
-
-	// The same node comes back on the same address and node id.
-	stopB2 := startProviderCompute(t, gwA, computeListen, 1, pidFile)
-	defer stopB2()
-	waitProviderSlots(t, gwA, 1)
-
-	c.Send("go depth 1")
-	line, ok := testutil.WaitLine(c.Lines(), 8*time.Second, func(s string) bool {
-		return strings.Contains(s, "info string state position startpos moves d2d4")
-	})
-	if !ok {
-		t.Fatalf("snapshot was not replayed on the new link, got %q", line)
-	}
-	if _, ok := testutil.WaitLine(c.Lines(), 5*time.Second, uci.IsBestMove); !ok {
-		t.Fatal("recovered session did not search")
-	}
-}
-
-// TestGatewayForwardsEngineStderr covers engines that report results on stderr:
-// Pikafish's bench summary goes there, and before forwarding it the Gateway kept
-// it in its own debug log, so a remote client never saw it.
-func TestGatewayForwardsEngineStderr(t *testing.T) {
-	gwAddr, stopGW := startEngineGateway(t, testutil.FakeEngine(t))
-	defer stopGW()
-
-	c := dial(t, gwAddr)
-	c.Send("bench")
-	line, ok := testutil.WaitLine(c.Lines(), 5*time.Second, func(s string) bool {
-		return strings.Contains(s, "Total time (ms)")
-	})
-	if !ok {
-		t.Fatal("engine stderr never reached the client")
-	}
-	// The client sees exactly what the engine printed: no info string wrapper
-	// and no reformatting, so a remote shell matches a local run.
-	if line != "Total time (ms) : 10" {
-		t.Fatalf("stderr line was rewritten: %q", line)
-	}
-	if _, ok := testutil.WaitLine(c.Lines(), 5*time.Second, func(s string) bool {
-		return strings.Contains(s, "Nodes searched")
-	}); !ok {
-		t.Fatal("only the first stderr line arrived")
-	}
-}
-
-// TestGatewaySpawnsEngineBeforeFirstCommand pins the eager spawn: a client that
-// only connects should already have an engine, so the first search does not pay
-// for NNUE loading, Hash allocation and thread setup after the user waited.
-func TestGatewaySpawnsEngineBeforeFirstCommand(t *testing.T) {
-	pidFile := filepath.Join(t.TempDir(), "pids")
-	gwAddr, stopGW := startEngineGateway(t, testutil.FakeEngine(t), "FAKE_ENGINE_PIDFILE="+pidFile)
-	defer stopGW()
-
-	dial(t, gwAddr) // connect only, no command
-	if !testutil.WaitFor(t, 5*time.Second, func() bool { return testutil.CountLines(pidFile) == 1 }) {
-		t.Fatalf("engine not started on connect: %d", testutil.CountLines(pidFile))
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		data, _ := io.ReadAll(resp.Body)
+		t.Fatalf("PUT engines = %d: %s", resp.StatusCode, data)
 	}
 }

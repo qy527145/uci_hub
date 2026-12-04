@@ -3,36 +3,22 @@ import { api } from './api'
 import { Dot } from './ui'
 import type { Status } from './types'
 import Overview from './pages/Overview'
-import Backends from './pages/Backends'
-import Policies from './pages/Policies'
-import Onboarding from './pages/Onboarding'
-import ServerOnboarding from './pages/ServerOnboarding'
-import { Billing, Tenants } from './pages/Reserved'
+import Engine from './pages/Engine'
+import Guide from './pages/Guide'
 
-type Page = 'overview' | 'backends' | 'policies' | 'onboarding' | 'server' | 'billing' | 'tenants'
+type Page = 'overview' | 'engine' | 'guide'
 
 const nav: { group: string; items: { id: Page; label: string; glyph: string }[] }[] = [
   {
     group: '运行',
     items: [
       { id: 'overview', label: '概览', glyph: '♔' },
-      { id: 'backends', label: '算力后端', glyph: '♖' },
-      { id: 'policies', label: '服务策略', glyph: '♗' },
+      { id: 'engine', label: '本地引擎', glyph: '♖' },
     ],
   },
   {
     group: '接入',
-    items: [
-      { id: 'onboarding', label: '客户端引导', glyph: '♘' },
-      { id: 'server', label: '服务端接入', glyph: '♜' },
-    ],
-  },
-  {
-    group: '商业化（预留）',
-    items: [
-      { id: 'billing', label: '计量计费', glyph: '♙' },
-      { id: 'tenants', label: '租户', glyph: '♕' },
-    ],
+    items: [{ id: 'guide', label: '接入引导', glyph: '♘' }],
   },
 ]
 
@@ -101,7 +87,7 @@ export default function App() {
           <div style={{ fontFamily: 'var(--serif)', fontSize: '1.25rem', fontWeight: 600, letterSpacing: '0.01em' }}>
             uci<span style={{ color: 'var(--brass)' }}>_</span>hub
           </div>
-          <div style={{ fontSize: '0.7rem', color: 'var(--slate)', marginTop: 2 }}>云端引擎网关 · 管理后台</div>
+          <div style={{ fontSize: '0.7rem', color: 'var(--slate)', marginTop: 2 }}>ws-ucinet 云端引擎 · 管理后台</div>
         </div>
 
         <nav style={{ flex: 1, display: 'grid', alignContent: 'start', gap: 18 }}>
@@ -190,12 +176,8 @@ export default function App() {
         </header>
         <div style={{ maxWidth: 1080 }}>
           {page === 'overview' && <Overview status={status} />}
-          {page === 'backends' && <Backends />}
-          {page === 'policies' && <Policies />}
-          {page === 'onboarding' && <Onboarding />}
-          {page === 'server' && <ServerOnboarding />}
-          {page === 'billing' && <Billing />}
-          {page === 'tenants' && <Tenants />}
+          {page === 'engine' && <Engine />}
+          {page === 'guide' && <Guide />}
         </div>
       </main>
     </div>

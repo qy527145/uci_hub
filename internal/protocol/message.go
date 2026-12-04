@@ -1,12 +1,20 @@
-// Package protocol is the single source of truth for the uci_net wire
-// protocol: frame layout, message envelope, and typed payloads.
+// Package protocol is the single source of truth for the ws-ucinet wire
+// protocol: the envelope, the message types, and the handshake payloads.
 //
-// uci_net separates the transport direction from the session role. Either end
-// may open the connection (a leaf behind NAT always has to), and HELLO declares
-// which side consumes engine output: "consumer" sends UCI_IN and reads
-// UCI_OUT, "provider" does the opposite. Shells are always consumers; a
-// compute Gateway dialing its hub is a provider. The default is consumer, so
-// a peer that does not send Role behaves exactly as before.
+// ws-ucinet is the network sibling of stdio-uci. UCI itself is a line protocol
+// spoken over stdio; ws-ucinet carries the same lines over a WebSocket, with an
+// explicit identity for each end.
+//
+// Every connection has two ends with relative roles:
+//
+//   - provider (供电器) — the end that supplies engine output. It owns the
+//     socket (母口): UCI commands go in, engine lines come out.
+//   - consumer (用电器) — the end that plugs in (公口): it sends UCI_IN and
+//     reads UCI_OUT.
+//
+// The role is a property of the end, not of the transport. Either end may open
+// the TCP/WebSocket connection; HELLO declares the role of the dialer, and the
+// acceptor takes the complementary one.
 package protocol
 
 import (
@@ -18,12 +26,13 @@ import (
 
 const (
 	// Version is the wire protocol version advertised in HELLO/WELCOME.
-	Version = "uci_net/1"
+	Version = "ws-ucinet/1"
 	// Agent identifies this implementation.
-	Agent = "uci_hub/0.1.0"
-	// Roles negotiated in HELLO/WELCOME. RoleConsumer sends UCI_IN and reads
-	// UCI_OUT; RoleProvider receives UCI_IN and answers with UCI_OUT.
+	Agent = "uci_hub/0.3.0"
+
+	// RoleConsumer is the 用电器 end (公口): sends UCI_IN, reads UCI_OUT.
 	RoleConsumer = "consumer"
+	// RoleProvider is the 供电器 end (母口): reads UCI_IN, writes UCI_OUT.
 	RoleProvider = "provider"
 
 	// MaxPayload bounds a single WebSocket message. UCI info lines are long
@@ -35,26 +44,21 @@ const (
 // ErrFrameTooLarge is returned when a peer sends an oversized message.
 var ErrFrameTooLarge = errors.New("protocol: frame exceeds MaxPayload")
 
-// Type enumerates uci_net message types.
+// Type enumerates ws-ucinet message types.
 type Type string
 
 const (
-	TypeHello      Type = "HELLO"
-	TypeWelcome    Type = "WELCOME"
-	TypeAuth       Type = "AUTH"
-	TypeAuthOK     Type = "AUTH_OK"
-	TypeAuthFail   Type = "AUTH_FAIL"
-	TypeUCIIn      Type = "UCI_IN"
-	TypeUCIOut     Type = "UCI_OUT"
-	TypePing       Type = "PING"
-	TypePong       Type = "PONG"
-	TypeClose      Type = "CLOSE"
-	TypeError      Type = "ERROR"
-	TypeResume     Type = "RESUME"
-	TypeResumeOK   Type = "RESUME_OK"
-	TypeResumeMiss Type = "RESUME_MISS"
-	TypeReplay     Type = "REPLAY"
-	TypeUsage      Type = "USAGE"
+	TypeHello    Type = "HELLO"
+	TypeWelcome  Type = "WELCOME"
+	TypeAuth     Type = "AUTH"
+	TypeAuthOK   Type = "AUTH_OK"
+	TypeAuthFail Type = "AUTH_FAIL"
+	TypeUCIIn    Type = "UCI_IN"
+	TypeUCIOut   Type = "UCI_OUT"
+	TypePing     Type = "PING"
+	TypePong     Type = "PONG"
+	TypeClose    Type = "CLOSE"
+	TypeError    Type = "ERROR"
 )
 
 // Message is the JSON envelope carried by every frame.
@@ -64,19 +68,18 @@ const (
 // carry a JSON object.
 type Message struct {
 	SessionID string          `json:"session_id,omitempty"`
-	Seq       uint64          `json:"seq,omitempty"`
 	Type      Type            `json:"type"`
 	Payload   json.RawMessage `json:"payload,omitempty"`
 	Error     string          `json:"error,omitempty"`
 }
 
-// LineMessage builds a message carrying one raw UCI output line.
-func LineMessage(t Type, sessionID string, seq uint64, line string) *Message {
+// LineMessage builds a message carrying one raw UCI line.
+func LineMessage(t Type, sessionID, line string) *Message {
 	p, err := json.Marshal(line)
 	if err != nil {
 		p = json.RawMessage(`""`)
 	}
-	return &Message{SessionID: sessionID, Seq: seq, Type: t, Payload: p}
+	return &Message{SessionID: sessionID, Type: t, Payload: p}
 }
 
 // Line decodes the payload of a UCI_IN/UCI_OUT message.
@@ -121,41 +124,29 @@ func (m *Message) Decode(v any) error {
 }
 
 // Hello is sent by whichever end opened the connection, immediately after
-// connecting.
+// connecting. Role says which port that end has: "provider" means it supplies
+// compute, "consumer" (the default) means it consumes it.
 type Hello struct {
 	Version string `json:"version"`
-	Client  string `json:"client"`         // "shell" / "gateway" / "probe"
-	Role    string `json:"role,omitempty"` // "consumer" (default) / "provider"
+	Agent   string `json:"agent"`
+	Role    string `json:"role,omitempty"`
 	// NodeID is stable across reconnects and identifies the machine, not the
-	// connection: a provider that opens N links is aggregated into one backend.
-	// Required when Role is "provider".
+	// connection: a provider that opens N links is aggregated into one compute
+	// node. Required when Role is "provider".
 	NodeID string `json:"node_id,omitempty"`
 	// Capacity is a provider's total concurrent-session capacity, announced
-	// once per link. The hub uses it as the aggregated backend's max_sessions.
+	// once per link.
 	Capacity int `json:"capacity,omitempty"`
-	// Hops counts gateways already traversed. A Shell sends 0; each Gateway
-	// that forwards increments it so dialing loops cannot spin forever.
-	Hops int `json:"hops,omitempty"`
 }
 
-// Welcome is the server's acceptance of a HELLO and allocation of a session.
+// Welcome is the acceptor's answer to HELLO.
 type Welcome struct {
 	Version      string `json:"version"`
-	Server       string `json:"server"` // "gateway"
-	SessionID    string `json:"session_id"`
+	Agent        string `json:"agent"`
+	SessionID    string `json:"session_id,omitempty"`
 	AuthRequired bool   `json:"auth_required,omitempty"`
-	// Full is how many of Capacity are occupied (bound or still queueing). A
-	// Gateway reports its own engine here, so a waiting consumer can say why it
-	// is waiting instead of looking like an engine that answers nothing.
-	Full int `json:"full,omitempty"`
-	// Capacity is the server's advertised concurrent-session capacity
-	// (0 = unlimited/unknown).
-	Capacity int `json:"capacity,omitempty"`
-	// Role echoes the role the server accepted.
+	// Role echoes the role the acceptor will serve on this link.
 	Role string `json:"role,omitempty"`
-	// Slots tells a provider how many links the hub currently wants from it
-	// (0 = keep as many as you announced). The hub schedules, so it decides.
-	Slots int `json:"slots,omitempty"`
 }
 
 // Auth carries a bearer token. It is sent after WELCOME when the server
@@ -164,55 +155,24 @@ type Auth struct {
 	Token string `json:"token"`
 }
 
-// AuthResult is the AUTH_OK / AUTH_FAIL payload.
-type AuthResult struct {
-	OK     bool   `json:"ok"`
-	Reason string `json:"reason,omitempty"`
+// ValidRole reports whether role is a ws-ucinet role, treating "" as consumer.
+func ValidRole(role string) (string, bool) {
+	switch role {
+	case "":
+		return RoleConsumer, true
+	case RoleConsumer, RoleProvider:
+		return role, true
+	default:
+		return "", false
+	}
 }
 
-// Resume asks the server to re-attach a client to an existing session.
-type Resume struct {
-	LastSeq uint64 `json:"last_seq"`
-}
-
-// ResumeOK acknowledges a RESUME or REPLAY.
-type ResumeOK struct {
-	LastSeq uint64 `json:"last_seq"`
-}
-
-// ResumeMiss tells the client the backend is gone and state must be replayed.
-type ResumeMiss struct {
-	Reason string `json:"reason,omitempty"`
-}
-
-// State is the minimal snapshot needed to restore a UCI session on a fresh
-// engine. A UCI engine keeps no history of its own; the current position and
-// accumulated options are enough.
-type State struct {
-	Options  map[string]string `json:"options,omitempty"`
-	NewGame  bool              `json:"newgame,omitempty"`
-	Position string            `json:"position,omitempty"`
-}
-
-// Empty reports whether the state carries nothing worth replaying.
-func (s State) Empty() bool {
-	return len(s.Options) == 0 && !s.NewGame && s.Position == ""
-}
-
-// Replay carries a state snapshot to a fresh backend.
-type Replay struct {
-	State State `json:"state"`
-}
-
-// Usage is the metering shape accumulated on the Gateway side.
-type Usage struct {
-	Meter     string `json:"meter"` // "duration" | "count"
-	GoCount   int    `json:"go_count"`
-	BestMoves int    `json:"best_moves"`
-	SearchMS  int64  `json:"search_ms"`
-	SessionMS int64  `json:"session_ms"`
-	SessionID string `json:"session_id,omitempty"`
-	Tenant    string `json:"tenant,omitempty"`
+// Opposite returns the complementary role.
+func Opposite(role string) string {
+	if role == RoleProvider {
+		return RoleConsumer
+	}
+	return RoleProvider
 }
 
 // CompatibleVersion reports whether the peer speaks a compatible protocol.

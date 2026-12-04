@@ -1,69 +1,70 @@
 # uci_hub
 
-一个象棋云引擎平台。把"在远端运行 UCI 引擎、通过网络传输推理结果"的理念，重新设计成一套分层、可级联、可多租户的架构。
+象棋云引擎平台。把 UCI 引擎的算力通过网络提供出去，核心是两件事：
 
-设计文档见 [docs/](./docs/)：
-- [架构总纲](./docs/01-architecture.md)
-- [uci_net 协议](./docs/02-protocol.md)
-- [部署与配置](./docs/03-deployment.md)
-- [路线图](./docs/04-roadmap.md)
-- [实现说明](./docs/05-implementation.md)
+- **stdio-uci**：原生的 UCI 行协议，走进程的 stdin/stdout。
+- **ws-ucinet**：把同样的 UCI 行搬上 WebSocket 的标准协议，带身份、鉴权、保活。
 
-## 实现
+## 端口模型
 
-两个二进制，两种角色：
+协议分**公口**和**母口**：
 
-| 程序 | 向上 | 向下 |
+| 角色 | 端口 | 含义 |
 |------|------|------|
-| `uci_shell` | UCI（stdio，界面或上游 Gateway 的引擎位） | uci_net 客户端（WebSocket） |
-| `uci_gateway` | HTTP 控制台 + 管理 API + WS uci_net 服务端 | 本地 UCI 引擎进程（配置 `[engine]` 时），或下游 Gateway（WebSocket） |
+| 供电器 | 母口 | 提供算力：收 `UCI_IN`，回 `UCI_OUT` |
+| 用电器 | 公口 | 使用算力：发 `UCI_IN`，收 `UCI_OUT` |
 
-原来独立的 `node` 角色已并入 gateway：**配了 `[engine] engine_path` 的 gateway 就是算力服务器，没配就是纯调度器**。一个 gateway 可以同时是控制台、调度者、本地算力和别人的算力；通过 `[upstream]` 主动拨入上游并声明为 `provider`。连接方向由网络可达性决定：公网 gateway 只接受连接，内网的 Shell 和算力机都拨进来。
+一端对着引擎，就是供电器；一端对着界面，就是用电器。公母由 **HELLO 里声明的身份**决定，和谁发起 TCP/WebSocket 连接无关——双方都可以拨号。
 
-传输只剩 WebSocket，`uci_net` 每条 WS 二进制帧承载一个 JSON 信封，不再有长度前缀分帧。地址可省略协议前缀，`HOST:PORT` 按 `ws://HOST:PORT` 处理。
+| 设备 / 模式 | 公口（用电器） | 母口（供电器） |
+|---|---|---|
+| 原生 UCI 引擎（皮卡鱼等） | — | stdio-uci |
+| 棋类界面 | stdio-uci | — |
+| `uci_shell --mode client` | ws-ucinet（拨向网关） | stdio-uci（给 GUI） |
+| `uci_shell --mode server` | stdio-uci（拉起引擎） | ws-ucinet（拨向网关） |
+| `uci_gateway` | stdio-uci（本地引擎，可配多个） | ws-ucinet（服务拨入的客户端） |
 
-已落地：WS 传输、单端口（控制台 + 管理 API + `/ucinet`）、握手透传、会话状态快照（`setoption` / `ucinewgame` / `position`）、保留窗口 + `seq` 补发、`RESUME` / `REPLAY` 恢复、后端故障切换重放、四种调度器、on-demand / pool 生命周期、独占/排队分配、本地引擎（每会话一个进程）、拨入式算力（连接即注册、连接即健康）、provider 槽位池、静态后端主动探活、跳数上限、服务端接入引导、Gateway 侧计量、token 鉴权、引擎崩溃自动重建、级联。
+`uci_gateway` 在同一个 WS 端口上同时承载两种身份：客户端用公口拨进来取算力，算力端用母口拨进来给算力。**网关从不回拨**，所以客户端和算力机都可以在 NAT 后面。
+
+## 三种用法
+
+```sh
+# 服务端：控制台 + 管理 API + WS + 本地引擎（--engine-path 可重复，配多个）
+uci_gateway --host 0.0.0.0 --port 11717 --engine-path <UCI_ENGINE_PATH>
+
+# 客户端：把 shell 当引擎加载进棋类 GUI
+uci_shell --addr ws://192.168.145.125:11717/uci_net --mode client
+
+# 算力端：把这台机器的引擎变成网关的算力
+uci_shell --addr ws://192.168.145.125:11717/uci_net --mode server --engine-path <UCI_ENGINE_PATH>
+```
+
+三种角色可以任意组合：网关自己带一个或多个引擎时，启用中的本地引擎和拨入的算力端一起参与分配；一个网关没有本地引擎时，纯靠算力端供能。后台「本地引擎」页和概览页都可以随时启用/停用任意一个引擎或算力节点，停用的不再接新会话。
+
+棋类 GUI 通常不能传命令行参数，所以 shell 支持一次 `init`、之后无参启动：
+
+```sh
+uci_shell init --addr ws://192.168.145.125:11717/uci_net --mode client --token TOKEN
+uci_shell            # 自动读取二进制同级的 shell.toml
+```
+
+网关同理（`uci_gateway init` / `uci_gateway config`）。
 
 ## 构建
 
 ```sh
-# 多合一二进制（shell / gateway 子命令）
-go build -o bin/uci_hub ./cmd/uci_hub
-
-# 独立二进制
-go build -o bin/uci_shell ./cmd/uci_shell
 go build -o bin/uci_gateway ./cmd/uci_gateway
+go build -o bin/uci_shell ./cmd/uci_shell
+
+# 或者用 bun 脚本交叉编译
+bun run build
 ```
 
-Web 管理界面源码在 `web/`，使用 bun + Vite + React 构建为单文件，已嵌入二进制：
+管理界面源码在 `web/`，bun + Vite + React，构建成单文件嵌入二进制：
 
 ```sh
 cd web && bun install && bun run build   # 输出到 internal/gateway/webdist/
 ```
-
-## 快速开始
-
-一条命令起一个带本地引擎的 gateway：
-
-```sh
-./bin/uci_gateway init --engine-path /usr/local/bin/pikafish --engine-max 4
-./bin/uci_gateway                             # 自动读取 init 写入的配置
-
-# 同一端口同时提供：管理后台 http://127.0.0.1:11717/
-#                   WS 接入  ws://127.0.0.1:11717/ucinet
-# 客户端接入（棋类 GUI 把下面命令当引擎加载）
-./bin/uci_shell --addr ws://127.0.0.1:11717
-./bin/uci_shell --addr 127.0.0.1:11717        # 裸地址按 ws:// 处理
-
-# GUI 通常不能传参数：先 init 写入用户配置，之后直接加载二进制即可
-./bin/uci_shell init --addr ws://127.0.0.1:11717 [--token TOKEN]
-./bin/uci_shell                               # 自动读取 init 的配置
-
-# 或者用管道驱动
-printf 'uci\nisready\ngo depth 20\nquit\n' | ./bin/uci_shell --addr 127.0.0.1:11717
-```
-
-不想在 gateway 进程里跑引擎，就把 `[engine]` 留空，再用 `[[backends]]` 指向另一台 gateway；一台机器有多个引擎时，起多个 gateway 各占一个端口，各自配置自己的 `[engine]`。`uci_gateway init` 会把状态文件按配置文件名派生（`gateway.toml` → `gateway-state.json`），同目录多实例不会互相覆盖。
 
 ## 测试
 
@@ -72,4 +73,11 @@ go test ./...
 go test -race ./...
 ```
 
-测试内置一个假引擎（`internal/testutil`），覆盖握手掌路、多行 `info`、`bestmove`、会话恢复/重放、引擎崩溃重启、Gateway 故障切换、级联、池化和计费。
+`internal/testutil` 里有一个假引擎，覆盖：本地引擎透传、stderr 透传、多引擎按负载分配与启停、算力槽位、算力掉线、客户端 shell 端到端、算力端 shell 端到端、断线本地兜底、脚本模式排空。
+
+## 文档
+
+- [架构与端口模型](./docs/01-architecture.md)
+- [ws-ucinet 协议](./docs/02-protocol.md)
+- [部署](./docs/03-deployment.md)
+- [实现说明](./docs/05-implementation.md)

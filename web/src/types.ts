@@ -1,98 +1,50 @@
 export interface SessionStatus {
   id: string
-  attached: boolean
+  commands: number
   go_count: number
   last_active: string
+  backend?: string
 }
 
-export interface BackendStatus {
-  addr: string
-  name?: string
-  max_sessions?: number
-  sessions: number
-  weight?: number
+export interface SourceStatus {
+  kind: 'engine' | 'provider'
+  id: string
+  name: string
+  capacity: number
+  load: number
+  parked?: number
+  enabled: boolean
   available: boolean
-  local?: boolean
-  disabled?: boolean
-  provider?: boolean
-  slots?: number
-  healthy?: boolean
-  last_probe?: string
-  last_error?: string
-}
-
-export interface EngineConfig {
-  name?: string
-  path: string
-  // Last known spawnable path while the engine is switched off.
-  last_path?: string
-  args?: string[]
-  env?: string[]
-  options?: Record<string, string>
-  max_sessions?: number
-  weight?: number
-  ready_timeout?: number
 }
 
 export interface Status {
   addr: string
-  init_cmd?: string
   version: string
   uptime_sec: number
   sessions: SessionStatus[]
-  backends: BackendStatus[]
+  sources: SourceStatus[]
 }
 
-export interface BackendConfig {
+export interface EngineConfig {
+  id?: string
   name?: string
-  addr: string
-  token?: string
-  weight?: number
+  path: string
+  disabled?: boolean
+  args?: string[]
+  env?: string[]
+  options?: Record<string, string>
   max_sessions?: number
-}
-
-export interface Policy {
-  lifecycle: string
-  allocation: string
-  scheduler: string
-  resume_window: number
-  queue_timeout: number
-  shell_path: string
+  ready_timeout?: number
 }
 
 export interface Guide {
   ws_url: string
   auth: boolean
-  engine_path?: string
-  shell_cmds: Record<string, string>
   version: string
-  init_cmd?: string
-  run_cmd?: string
-  downloads?: string[]
-}
-
-export interface ServerGuide {
-  ws_url: string
-  auth: boolean
-  launch_cmd: string
-  init_cmd: string
-  run_cmd: string
-  config_toml: string
-  install_cmd: string
-  slots: number
-  version: string
+  engines: number
   downloads: string[]
-}
-
-export interface BillingInfo {
-  enabled: boolean
-  metering: string
-  ledger: unknown
-  plans: unknown
-}
-
-export interface TenantsInfo {
-  enabled: boolean
-  tenants: unknown[]
-  quota: unknown
+  client_cmd: string
+  client_init: string
+  compute_cmd: string
+  compute_init: string
 }

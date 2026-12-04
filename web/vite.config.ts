@@ -14,7 +14,7 @@ export default defineConfig({
   server: {
     proxy: {
       '/api': 'http://127.0.0.1:11717',
-      '/ucinet': { target: 'ws://127.0.0.1:11717', ws: true },
+      '/uci_net': { target: 'ws://127.0.0.1:11717', ws: true },
     },
   },
 })

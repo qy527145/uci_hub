@@ -7,7 +7,7 @@ import (
 
 func TestLinePreservesBytes(t *testing.T) {
 	orig := `info string weird "quotes" \ tab	and unicode 你好`
-	m := LineMessage(TypeUCIOut, "", 0, orig)
+	m := LineMessage(TypeUCIOut, "", orig)
 	line, err := m.Line()
 	if err != nil {
 		t.Fatalf("Line: %v", err)
@@ -18,19 +18,19 @@ func TestLinePreservesBytes(t *testing.T) {
 }
 
 func TestJSONPayload(t *testing.T) {
-	m, err := JSON(TypeResume, Resume{LastSeq: 42})
+	m, err := JSON(TypeHello, Hello{Version: Version, Role: RoleProvider, NodeID: "n1", Capacity: 4})
 	if err != nil {
 		t.Fatalf("JSON: %v", err)
 	}
-	if m.Type != TypeResume {
+	if m.Type != TypeHello {
 		t.Fatalf("type = %s", m.Type)
 	}
-	var r Resume
-	if err := m.Decode(&r); err != nil {
+	var h Hello
+	if err := m.Decode(&h); err != nil {
 		t.Fatalf("Decode: %v", err)
 	}
-	if r.LastSeq != 42 {
-		t.Fatalf("last_seq = %d", r.LastSeq)
+	if h.NodeID != "n1" || h.Capacity != 4 {
+		t.Fatalf("hello = %+v", h)
 	}
 }
 
@@ -46,14 +46,18 @@ func TestCompatibleVersion(t *testing.T) {
 	}
 }
 
-func TestStateEmpty(t *testing.T) {
-	var s State
-	if !s.Empty() {
-		t.Fatal("zero state should be empty")
+func TestRoleNormalization(t *testing.T) {
+	if role, ok := ValidRole(""); !ok || role != RoleConsumer {
+		t.Fatalf("empty role = %q %v, want consumer", role, ok)
 	}
-	s.Position = "position startpos"
-	if s.Empty() {
-		t.Fatal("position state should not be empty")
+	if role, ok := ValidRole(RoleProvider); !ok || role != RoleProvider {
+		t.Fatalf("provider role = %q %v", role, ok)
+	}
+	if _, ok := ValidRole("boss"); ok {
+		t.Fatal("unknown role should be rejected")
+	}
+	if Opposite(RoleProvider) != RoleConsumer || Opposite(RoleConsumer) != RoleProvider {
+		t.Fatal("roles should be complementary")
 	}
 }
 
@@ -65,7 +69,7 @@ func TestNewIDUnique(t *testing.T) {
 	if a[14] != '4' {
 		t.Fatalf("id %q is not UUIDv4-shaped", a)
 	}
-	if _, err := json.Marshal(State{Options: map[string]string{"Hash": "64"}}); err != nil {
+	if _, err := json.Marshal(Hello{Version: Version}); err != nil {
 		t.Fatal(err)
 	}
 }

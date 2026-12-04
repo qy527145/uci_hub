@@ -1,8 +1,0 @@
-# shell.toml — user-side stdio <-> uci_net shell.
-# --addr / $UCI_HUB_ADDR override addr, so a Gateway can point it at any
-# gateway. Transport is WebSocket; a bare host:port is treated as ws://host:port.
-addr = "gateway.example.com:11717"
-token = ""
-reconnect_window = "60s"
-ping_interval = "20s"
-idle_timeout = "60s"

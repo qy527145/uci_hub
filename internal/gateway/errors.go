@@ -3,17 +3,13 @@ package gateway
 import "errors"
 
 var (
-	// errCapacity means every backend is at its session limit.
-	errCapacity = errors.New("gateway: no backend capacity")
+	// errNoLocal means the local engine is not configured or is at its session
+	// limit; another source may still serve the session.
+	errNoLocal = errors.New("no local engine slot")
+	// errNoCompute means no source could serve the session right now.
+	errNoCompute = errors.New("no compute available")
 	// errSessionClosed means the session was torn down.
-	errSessionClosed = errors.New("gateway: session closed")
-	// errBackendNotFound means the address matches no configured backend.
-	errBackendNotFound = errors.New("gateway: backend not found")
-	// errBackendUnhealthy means the last probe did not succeed.
-	errBackendUnhealthy = errors.New("gateway: backend unhealthy")
+	errSessionClosed = errors.New("session closed")
+	// errProviderNotFound means the node id matches no inbound provider.
+	errProviderNotFound = errors.New("provider not found")
 )
-
-// probeError carries a probe failure message back to the admin API.
-type probeError struct{ reason string }
-
-func (e *probeError) Error() string { return "gateway: backend probe failed: " + e.reason }

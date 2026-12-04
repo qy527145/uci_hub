@@ -1,142 +1,143 @@
-# uci_net 协议草案
+# ws-ucinet 协议
 
-> `uci_net` 是承载 UCI 语义的网络标准协议。UCI 本身是面向 stdio 的行协议；`uci_net` 给它加上分帧、会话、重连、用量上报。
->
-> **本文件是草案（DRAFT），尚未定稿。** 字段会在实现 shell / gateway 的过程中收敛。本项目唯一的真源是最终实现的 `internal/protocol`；这里是它的设计说明。
+> 版本 `ws-ucinet/1`。唯一真源是 [`internal/protocol`](../internal/protocol)，本文说明设计与线上格式。
 
 ---
 
-## 1. 设计原则
+## 1. 定位
 
-1. **角色与传输方向解耦**：谁拨号由网络可达性决定（内网的一方只能拨出去），谁扮演哪个会话角色由 `HELLO.role` 协商决定。`consumer` 发 `UCI_IN`、收 `UCI_OUT`；`provider` 相反。Shell 永远是 consumer，算力 Gateway 拨上游时是 provider。缺省是 consumer，所以不声明 role 的对端行为与旧版完全一致。
-2. **UCI 负载保持原样行文本**：UCI 命令/输出仍是行文本，只是被封进消息。Gateway 解包后能原样喂给任何标准 UCI 引擎——呼应"不实现引擎，只按 UCI 标准接入"。
-3. **编码统一 UTF-8**：不再用 `gbk`。
-4. **分帧明确**：WebSocket 二进制帧天然分帧，一条 WS 消息承载一个 JSON 信封，不需要长度前缀。
-5. **为未来留口**：保留 `session_id` / 多路复用字段，当前实现可只跑一条会话一连接，但协议不锁死。
+ws-ucinet 是 stdio-uci 的网络兄弟：承载的仍然是 UCI 的行文本，只是换成 WebSocket 帧并把身份显式化。
 
----
+设计约束：
 
-## 2. 传输层（Transport）
-
-**只保留 WebSocket**（`ws://` / `wss://`）。原始 TCP 与长度前缀分帧已删除：
-
-- 一条 WS 二进制消息 = 一个 JSON `Message`，边界由 WS 自己保证。
-- 地址可省略协议前缀，`HOST:PORT` 按 `ws://HOST:PORT` 处理。
-- 公网可达性由连接方向解决：Gateway 只需要一个公网端口，Shell 与算力机都主动拨入，不依赖任何隧道工具。
+1. **端口身份与连接方向解耦**。谁拨号由网络可达性决定；谁供能由 `HELLO.role` 决定。
+2. **UCI 负载原样保留**。命令与输出按行封装成 JSON 字符串，字节不变（去掉行尾换行）。
+3. **一条 WS 二进制消息 = 一个 JSON 信封**。WS 自带分帧，不需要长度前缀。
+4. **UTF-8**。
+5. **无会话恢复**。协议里没有 `seq`、`RESUME`、`REPLAY`；断线就是一条新会话。
 
 ---
 
-## 3. 帧结构（Frame）
+## 2. 传输与端点
 
-```
-WebSocket binary message
-└── payload: 一个 JSON 编码的 Message
-```
-
-- 没有 `length` 前缀：WS 帧边界即是消息边界。
+- 只支持 WebSocket：`ws://` 或 `wss://`。
+- 默认端点路径 `/uci_net`。裸 `HOST:PORT` 由客户端补成 `ws://HOST:PORT/uci_net`。
 - 单条消息上限 `protocol.MaxPayload`（16 MiB），超过即断开。
-
-> 编码格式用 **JSON**（控制消息）+ JSON 字符串（UCI 负载，保留原始行文本）。稳定后再评估是否换 protobuf/msgpack。
+- 同一端口上还有控制台与管理 API；WS 升级与 HTTP 共享一个 listener。
 
 ---
 
-## 4. 消息模型（Message）
-
-每帧封一条消息，核心字段：
+## 3. 信封
 
 ```jsonc
 {
-  "session_id": "uuid",   // 贯穿会话的标识（由 Gateway 分配）；为未来多路复用保留
-  "seq":        123,       // 序号，用于重连后去重/续传
-  "type":       "UCI_IN",  // 见消息类型表
-  "payload":    "position startpos moves ..."  // UCI 命令/输出行；或控制消息的结构体
+  "session_id": "0f1e...",   // 接受方在 WELCOME 里分配，之后可省略
+  "type": "UCI_IN",
+  "payload": "position startpos moves e2e4",  // UCI 行：JSON 字符串；控制消息：JSON 对象
+  "error": ""                                  // 仅 ERROR / AUTH_FAIL 使用
 }
 ```
 
-- UCI 的**有状态命令**（`position` / `setoption` / `ucinewgame`）在 Shell 或 Gateway 侧额外记成"会话状态快照"，作为重连续传与后端迁移的基础。
+---
+
+## 4. 消息类型
+
+| type | 方向 | 说明 |
+|------|------|------|
+| `HELLO` | 拨号方 → 接受方 | 身份声明：版本、实现名、`role`、`node_id`、`capacity` |
+| `WELCOME` | 接受方 → 拨号方 | 接受：版本、实现名、`session_id`、`auth_required`、回显 `role` |
+| `AUTH` | 拨号方 → 接受方 | 令牌 |
+| `AUTH_OK` / `AUTH_FAIL` | 接受方 → 拨号方 | 鉴权结果（失败时 `error` 带原因） |
+| `UCI_IN` | 用电器 → 供电器 | 一行 UCI 命令 |
+| `UCI_OUT` | 供电器 → 用电器 | 一行引擎输出（`info` 多行逐条） |
+| `PING` / `PONG` | 双向 | 保活 |
+| `CLOSE` | 双向 | 优雅关闭 |
+| `ERROR` | 接受方 → 拨号方 | 协议错误 |
+
+`UCI_IN` / `UCI_OUT` 只由端口角色决定方向，与谁拨号无关。
 
 ---
 
-## 5. 消息类型（草案）
+## 5. 握手
 
-分五类。具体字段待实现时敲定。
+```
+拨号方                                  接受方
+  |  TCP/WS 连接（方向任意）              |
+  |-------------------------------------->|
+  |  HELLO{version, agent, role, ...}     |
+  |-------------------------------------->|
+  |  WELCOME{version, agent, sid, auth}   |
+  |<--------------------------------------|
+  |  AUTH{token}          （仅当需要）     |
+  |-------------------------------------->|
+  |  AUTH_OK / AUTH_FAIL                  |
+  |<--------------------------------------|
+  |  UCI_IN / UCI_OUT / PING / ...        |
+```
 
-### 5.1 握手类
-
-| type | 方向 | 说明 |
-|------|------|------|
-| `HELLO` | 拨号方 → 接受方 | 自我介绍：协议版本、`client`、`role`（`consumer` / `provider`）、`node_id`、总容量 |
-| `WELCOME` | 接受方 → 拨号方 | 接受：分配 `session_id`、回显 `role`、服务端能力、期望的槽位数 `slots` |
-| `AUTH` | 拨号方 → 接受方 | 鉴权（token 等） |
-| `AUTH_OK` / `AUTH_FAIL` | 接受方 → 拨号方 | 鉴权结果 |
-
-> `role` 只在握手时协商一次。握手之后线上字节与方向无关：`UCI_IN` 永远表示"一行命令给引擎"，`UCI_OUT` 永远是引擎输出。每条连接只是把这两个方向映射到自己的读/写。
->
-> `provider` 必须带 `node_id`：算力机可能同时开 N 条连接，上游按 `node_id` 把它们聚合成**一个**容量为 N 的后端，而不是 N 个后端。`node_id` 必须跨重连稳定。
-
-### 5.2 数据类（承载 UCI）
-
-| type | 方向 | 说明 |
-|------|------|------|
-| `UCI_IN` | consumer → provider | 界面 → 引擎的一行 UCI 命令 |
-| `UCI_OUT` | provider → consumer | 引擎 → 界面的一行输出（`info` 多行逐条，按行切分） |
-
-> 握手、`option` 列表、`setoption`、`bestmove`、`info` 全部**逐跳透传**，每个接缝按行缓冲。本地应答仅作掉线降级兜底。
-
-### 5.3 控制类
-
-| type | 方向 | 说明 |
-|------|------|------|
-| `PING` / `PONG` | 双向 | 保活探测（替代裸 TCP keepalive 的脆弱设置） |
-| `CLOSE` | 双向 | 优雅关闭会话 |
-| `ERROR` | S→C | 错误上报（后端崩溃、容量不足、鉴权失效等） |
-
-### 5.4 重连/恢复类
-
-| type | 方向 | 说明 |
-|------|------|------|
-| `RESUME` | C→S | 带 `session_id` + 最后已确认 `seq` 请求恢复既有会话。只存在于 consumer ↔ Gateway 这一跳；反向 provider 链路是一次性槽位，不做补发 |
-| `RESUME_OK` | S→C | 后端仍在保留窗口内，重新挂接；随后补发缓冲输出 |
-| `RESUME_MISS` | S→C | 后端已回收，需客户端重放状态快照（`setoption + position`） |
-| `REPLAY` | C→S | 重放状态快照以在新后端上恢复局面 |
-
-### 5.5 用量/计费类（Gateway 侧使用）
-
-| type | 方向 | 说明 |
-|------|------|------|
-| `USAGE` | 内部 | 会话级用量埋点：思考时长、`go`/`bestmove` 次数、算力占用时间 |
-
-> 计费数据 Gateway 自己就能从 `UCI_IN`/`UCI_OUT` 流里采集，不依赖下游上报。`USAGE` 主要是 Gateway 内部累计/落库的消息形态。
-
----
-
-## 6. 会话状态快照（State）
-
-重连重放所需的最小集合（UCI 引擎只认当前局面，不持久化历史）：
+### HELLO
 
 ```jsonc
 {
-  "options":     { "Threads": "8", "Hash": "1024", "EvalFile": "..." }, // 累积的 setoption
-  "newgame":     true,                                                   // ucinewgame 标记
-  "position":    "position startpos moves e2e4 ..."                      // 最后一条 position
+  "version": "ws-ucinet/1",
+  "agent": "uci_hub/0.3.0",
+  "role": "provider",        // "consumer"（缺省）或 "provider"
+  "node_id": "build-01-a1b2",// role=provider 时必填，跨重连稳定
+  "capacity": 4              // provider 的总并发会话数
 }
 ```
 
-恢复流程：`RESUME` 命中保留窗口则直接挂接 + 补发；未命中则 `REPLAY` 把 `options + position` 重放到新后端。
+- `role` 决定两边各持哪个端口；接受方在 `WELCOME.role` 里回显它接受的身份。
+- `node_id` 标识**机器**而不是连接：同一个节点的多条链接在网关聚合成一个算力来源。它必须跨重连、跨重启稳定（shell 默认由主机名 + 地址 + 引擎路径派生）。
+- `capacity` 只在 provider 链接上有意义：它是这台机器愿意提供的会话总数，也是它保持的链接数。
+
+### WELCOME
+
+```jsonc
+{
+  "version": "ws-ucinet/1",
+  "agent": "uci_hub/0.3.0",
+  "session_id": "…",
+  "auth_required": true,
+  "role": "provider"
+}
+```
+
+### AUTH
+
+```jsonc
+{ "token": "…" }
+```
+
+令牌比较使用常量时间比较。服务端未配置令牌时不要求 `AUTH`。
 
 ---
 
-## 7. 保活与超时
+## 6. 保活与关闭
 
-- 用 `PING`/`PONG` 做应用层保活，取代脆弱、平台相关的 TCP keepalive socket 选项。
-- 保留窗口（会话断线后后端保留时长）由 Gateway 配置，默认值待定（建议 30~60s 起）。
+- **拨号方**每 20s 发一次 `PING`，接受方回 `PONG`。这既刷新 NAT 映射，也满足对端的空闲判定。
+- **接受方**对拨入的算力链接也主动 `PING`（槽位可能整天空闲），用自己的 `PONG` 维持双方活性。
+- 任一端超过 90s 未收到任何消息即断开（`DefaultIdleTimeout`）。连续 3 个 ping 周期没有任何入站消息也会主动断开。
+- `CLOSE` 表示有序结束。收到后对端不再读写；进程退出、`quit`、算力掉线都走这条路径。
 
 ---
 
-## 8. 待定 / 开放问题
+## 7. 错误语义
 
-- [ ] 编码格式：JSON 先行，是否换 protobuf/msgpack，何时换。
-- [ ] 鉴权具体形态：token 结构、是否 JWT、租户身份如何过 stdio 接缝（见架构文档第 8 节"已接受代价"）。
-- [ ] `seq` 的确认语义：累计确认还是逐条 ack。
-- [ ] 多路复用：当前一会话一连接；干线多路复用字段先保留不实现。
-- [ ] 版本协商：`HELLO` 里协议版本不兼容时的降级策略。
+- 握手失败（版本不符、未知 `role`、provider 缺 `node_id`、令牌错误）→ 回 `ERROR` 或 `AUTH_FAIL` 后断开。
+- 运行中出现的未知控制消息**忽略**，为将来扩展留口。
+- 算力端引擎起不来、或本地引擎退出 → 关闭该链接；网关把会话以 `info string` 告知客户端并断开。
+
+---
+
+## 8. 与旧 uci_net 的差异
+
+| 旧 `uci_net/1` | 新 `ws-ucinet/1` |
+|---|---|
+| `seq` + `RESUME` / `REPLAY` / `RESUME_OK` / `RESUME_MISS` | 全部删除 |
+| `HELLO.client` + `HELLO.hops` | `HELLO.agent`，无跳数 |
+| `WELCOME.capacity/full/slots` | 只保留身份与鉴权 |
+| 两个 WS 路径 `/ucinet` 与 `/uci_net` | 只保留 `/uci_net` |
+| `/api/backends` 等管理面 | 只剩 status / engines / providers / guide |
+
+不保留兼容：新旧端不能互通。

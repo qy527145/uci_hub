@@ -23,23 +23,16 @@ import (
 	"uci_hub/internal/protocol"
 )
 
-// DefaultWSPath is the legacy uci_net path, still served so older shells and
-// tools keep working.
-const DefaultWSPath = "/ucinet"
-
-// ClientWSPath is the endpoint a shell dials. A Gateway registers both it and
-// DefaultWSPath (for older clients). It is spelled differently on purpose:
-// the console page served on "/" prints a command naming /ucinet, and some
-// clients fetch every URL they see, so a browser request can reach the same
-// listener as a real shell. A distinct path makes the two easy to tell apart
-// in logs and rules; the shared-port handler still serves both.
+// ClientWSPath is the ws-ucinet endpoint. The console page served on "/" prints
+// a command naming it; keeping it distinct from "/" makes browser noise easy to
+// tell apart from real peers in logs.
 const ClientWSPath = "/uci_net"
 
 // WS is the WebSocket Transport. Dial accepts "ws://host:port[/path]";
-// Listen starts a standalone HTTP server.
-// The Gateway uses NewWSConn directly to multiplex WS and HTTP on one port.
+// Listen starts a standalone HTTP server. The Gateway embeds AcceptWS in its
+// own mux instead, so WS and HTTP share one port.
 type WS struct {
-	// Path overrides DefaultWSPath for Dial and the standalone Listen server.
+	// Path overrides ClientWSPath for Dial and the standalone Listen server.
 	Path string
 }
 
@@ -115,12 +108,6 @@ func newWSConn(wc *websocket.Conn, local, remote net.Addr) *wsConn {
 	return &wsConn{wc: wc, local: local, remote: remote}
 }
 
-// NewWSConn adapts an accepted websocket.Conn to transport.Conn.
-func NewWSConn(wc *websocket.Conn, local net.Addr, remoteStr string) Conn {
-	wc.SetReadLimit(int64(protocol.MaxPayload) + 1)
-	return newWSConn(wc, local, wsAddr{s: remoteStr})
-}
-
 func (c *wsConn) ReadMessage() (*protocol.Message, error) {
 	ctx := context.Background()
 	if ns := c.deadlineNS.Load(); ns > 0 {
@@ -157,8 +144,12 @@ func (c *wsConn) WriteMessage(m *protocol.Message) error {
 	return c.wc.Write(ctx, websocket.MessageBinary, payload)
 }
 
+// Close tears the connection down without waiting for the peer's close frame.
+// Orderly shutdown is the protocol's own CLOSE message; blocking on the
+// WebSocket close handshake just stalls every caller when a peer has already
+// gone away.
 func (c *wsConn) Close() error {
-	return c.wc.Close(websocket.StatusNormalClosure, "")
+	return c.wc.CloseNow()
 }
 
 func (c *wsConn) LocalAddr() net.Addr  { return c.local }
@@ -257,11 +248,10 @@ func isLoopbackHost(host string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// buildWSURL ensures addr is a ws:// / wss:// URL with a path.
-// WithPath returns addr with the given uci_net path, replacing any bare host
-// or explicitly dialed endpoint with ClientWSPath. A directory part in front
-// of the endpoint is kept, because the gateway may sit behind a reverse proxy
-// that mounts it under a prefix such as /uci_gateway.
+// WithPath returns addr with the given ws-ucinet path, replacing a bare host
+// or an explicitly dialed endpoint. A directory part in front of the endpoint
+// is kept, because the gateway may sit behind a reverse proxy that mounts it
+// under a prefix such as /uci_gateway.
 func WithPath(addr, path string) string {
 	if !strings.Contains(addr, "://") {
 		addr = "ws://" + addr
@@ -272,9 +262,8 @@ func WithPath(addr, path string) string {
 		rest = rest[:i]
 	}
 	host, p, _ := strings.Cut(rest, "/")
-	// An explicit path (e.g. the printed /ucinet) is rewritten to the client
-	// endpoint so the shell never shares a URL that others may fetch; only the
-	// mount prefix ahead of it survives.
+	// An explicit path is rewritten to the client endpoint so the shell never
+	// shares a URL that others may fetch; only the mount prefix survives.
 	dir := ""
 	if i := strings.LastIndex(p, "/"); i >= 0 {
 		dir = p[:i+1]

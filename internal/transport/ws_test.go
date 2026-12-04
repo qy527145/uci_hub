@@ -43,7 +43,7 @@ func TestWSRoundTrip(t *testing.T) {
 	defer server.Close()
 
 	for _, line := range []string{"uci", "position startpos moves e2e4", "go depth 1"} {
-		want := protocol.LineMessage(protocol.TypeUCIIn, "s1", 0, line)
+		want := protocol.LineMessage(protocol.TypeUCIIn, "s1", line)
 		if err := client.WriteMessage(want); err != nil {
 			t.Fatalf("client write: %v", err)
 		}

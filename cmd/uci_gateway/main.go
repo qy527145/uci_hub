@@ -1,7 +1,7 @@
-// Command uci_gateway is the single server binary: one HTTP port serves the
-// web console, the admin API and WS uci_net. With an engine path configured it
-// also spawns engines (the retired node role); without one it is a pure
-// router. It may optionally register itself as compute of an upstream Gateway.
+// Command uci_gateway is the hub: one HTTP port serves the web console, the
+// admin API and the ws-ucinet endpoint. Consumers (client shells) dial in and
+// get a session; providers (compute shells) dial in and park slots. With an
+// engine path configured the gateway also spawns engines of its own.
 package main
 
 import (
@@ -13,10 +13,8 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
-	"time"
 
 	"uci_hub/internal/config"
-	"uci_hub/internal/envkv"
 	"uci_hub/internal/gateway"
 	"uci_hub/internal/protocol"
 )
@@ -24,112 +22,91 @@ import (
 func main() {
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	args := os.Args[1:]
-	if len(args) > 0 && args[0] == "init" {
-		runInit(args[1:])
-		return
-	}
-	if len(args) > 0 && (args[0] == "help" || args[0] == "-h" || args[0] == "--help") {
-		usage()
-		return
+	if len(args) > 0 {
+		switch args[0] {
+		case "init":
+			runInit(args[1:])
+			return
+		case "config":
+			runConfig(args[1:])
+			return
+		case "version", "-v", "--version":
+			fmt.Println(protocol.Agent + " (" + protocol.Version + ")")
+			return
+		case "help", "-h", "--help":
+			usage()
+			return
+		}
 	}
 	run(args, log)
 }
 
 func usage() {
-	fmt.Fprint(os.Stdout, `uci_gateway — console + uci_net server + optional compute
+	fmt.Fprint(os.Stdout, `uci_gateway — ws-ucinet hub: console + admin API + engine slots
 
 usage:
-  uci_gateway [--config PATH] [--host HOST] [--port PORT] [--listen ADDR]
-              [--state PATH] [--engine-path PATH] [--engine-max N] [--token TOKEN]
-              [--upstream URL] [--upstream-mode MODE] [--upstream-token TOKEN]
-              [--node-id ID] [-e KEY=VALUE]...
+  uci_gateway [--host 0.0.0.0] [--port 11717] [--listen HOST:PORT]
+              [--engine-path PATH] [--engine-arg ARG]... [--engine-max N]
+              [--token TOKEN] [--config PATH] [--state PATH]
   uci_gateway init [--config PATH] [--host HOST] [--port PORT]
-                   [--engine-path PATH] [--engine-max N]
-                   [--token TOKEN] [--upstream URL] [--upstream-mode MODE]
-                   [--node-id ID] [-e KEY=VALUE]...
+                   [--engine-path PATH] [--engine-max N] [--token TOKEN]
+  uci_gateway config [--config PATH]
   uci_gateway version
 
-Without flags, the gateway reads the config written by 'uci_gateway init'
-(lookup order: --config, $UCI_HUB_GATEWAY_CONFIG,
-<exe dir>/gateway.toml, then the legacy <UserConfigDir>/uci_hub/gateway.toml).
+One port carries three things:
+  /            web console
+  /api/*       admin API
+  /uci_net     ws-ucinet endpoint
 
-Setting engine.path makes this process a compute server too. Leave it empty
-to run as a pure router.
+Every connection declares its port in HELLO:
+  role = "consumer"  a client shell plugs in (公口 → 母口)
+  role = "provider"  a compute shell offers slots (母口 → 公口)
 
-[upstream] makes this gateway dial its hub and declare itself as compute
-(mode = "provider"). The hub never dials it, so it works from behind NAT.
+The gateway never dials anybody. To add compute, run on the compute machine:
+  uci_shell --addr ws://THIS_HOST:11717/uci_net --mode server --engine-path ENGINE
 
-  -e sets an environment variable for this process before it dials (repeatable).
-     -e KEY=VALUE passes the value literally; a bare -e KEY copies $KEY.
-     In init, -e entries are merged into the [upstream] env table.
-     Loopback addresses never go through a proxy regardless of -e.
+With --engine-path set, this gateway also serves its own engine, --engine-max
+sessions at a time (default 4).
+
+Without flags the gateway reads gateway.toml beside the binary (write it with
+'uci_gateway init').
 `)
 }
 
 func run(args []string, log *slog.Logger) {
 	fs := flag.NewFlagSet("uci_gateway", flag.ExitOnError)
-	configPath := fs.String("config", "", "path to gateway.toml (default: auto-discovered)")
+	configPath := fs.String("config", "", "path to gateway.toml (default: beside the binary)")
 	host := fs.String("host", "0.0.0.0", "listen host")
-	port := fs.Int("port", 11717, "listen port (console + admin API + WS uci_net)")
+	port := fs.Int("port", 11717, "listen port (console + admin API + ws-ucinet)")
 	listen := fs.String("listen", "", "full listen address (overrides --host/--port)")
 	state := fs.String("state", "", "admin state file (default: derived from the config path)")
-	enginePath := fs.String("engine-path", "", "local UCI engine binary (enables compute)")
-	engineMax := fs.Int("engine-max", 0, "max concurrent local engines (0 = unlimited)")
-	token := fs.String("token", "", "shared token for sessions and the admin API")
-	upstream := fs.String("upstream", "", "upstream gateway URL to dial as compute")
-	upstreamToken := fs.String("upstream-token", "", "token presented to the upstream")
-	upstreamMode := fs.String("upstream-mode", "", "provider (default) or off")
-	nodeID := fs.String("node-id", "", "stable id announced to the upstream")
-	upstreamEnv := envFlags(fs)
-	version := fs.Bool("version", false, "print version")
+	enginePaths := stringSliceFlag(fs, "engine-path", "local UCI engine binary; repeatable")
+	engineArgs := stringSliceFlag(fs, "engine-arg", "argument for the --engine-path engines (repeatable)")
+	engineMax := fs.Int("engine-max", 0, "max concurrent sessions per flagged engine (0 = default 4)")
+	token := fs.String("token", "", "shared token for ws-ucinet peers and the admin API")
 	_ = fs.Parse(args)
-	if *version {
-		fmt.Println(protocol.Agent + " (" + protocol.Version + ")")
-		return
-	}
 
 	path := config.ResolveGatewayConfig(*configPath)
 	cfg, err := config.LoadGateway(path)
 	if err != nil {
 		fatal(log, err)
 	}
-	// CLI flags override config, and config overrides the defaults.
 	if *listen != "" {
 		cfg.Listen = *listen
 	} else if flagSet(fs, "host") || flagSet(fs, "port") {
 		cfg.Listen = fmt.Sprintf("%s:%d", *host, *port)
 	}
-	if *enginePath != "" {
-		cfg.Engine.Path = *enginePath
-	}
-	if *engineMax != 0 {
-		cfg.Engine.MaxSessions = *engineMax
+	// Repeatable --engine-path replaces the file's list; without flags the
+	// engines from gateway.toml stay as they are.
+	if len(*enginePaths) > 0 {
+		applyEngineFlags(&cfg, *enginePaths, *engineArgs, *engineMax)
+	} else if *engineMax != 0 && len(cfg.Engines) > 0 {
+		for i := range cfg.Engines {
+			cfg.Engines[i].MaxSessions = *engineMax
+		}
 	}
 	if *token != "" {
 		cfg.Token = *token
-	}
-	if *upstream != "" {
-		cfg.Upstream.URL = *upstream
-	}
-	if *upstreamToken != "" {
-		cfg.Upstream.Token = *upstreamToken
-	}
-	if *upstreamMode != "" {
-		cfg.Upstream.Mode = *upstreamMode
-	}
-	if *nodeID != "" {
-		cfg.Upstream.NodeID = *nodeID
-	}
-	if cfg.Upstream.URL != "" && cfg.Upstream.Mode == "" {
-		cfg.Upstream.Mode = "provider"
-	}
-	if cfg.Engine.Enabled() && cfg.Engine.MaxSessions == 0 {
-		// Same default init writes: an unlimited home engine becomes a fork
-		// bomb the moment a client asks for concurrency.
-		cfg.Engine.MaxSessions = 4
-	}
-	if cfg.Upstream.Env, err = envkv.Merge(cfg.Upstream.Env, *upstreamEnv); err != nil {
-		fatal(log, err)
 	}
 	statePath := *state
 	if statePath == "" {
@@ -143,6 +120,15 @@ func run(args []string, log *slog.Logger) {
 	if err != nil {
 		fatal(log, err)
 	}
+	// Console edits to the engine list go back to the same file the gateway was
+	// started from, so the config file stays the single source of truth.
+	if path != "" {
+		srv.SetPersist(func(c gateway.Config) {
+			if err := config.WriteGatewayConfig(path, c); err != nil {
+				log.Warn("gateway: persist engine list failed", "path", path, "err", err)
+			}
+		})
+	}
 	if err := srv.ListenAndServe(ctx); err != nil {
 		fatal(log, err)
 	}
@@ -150,26 +136,19 @@ func run(args []string, log *slog.Logger) {
 }
 
 // runInit writes the gateway config. Fields not passed are inherited from an
-// existing config at the same path, so init can be re-run to add an engine or
-// an upstream without retyping everything.
+// existing config at the same path, so init can be re-run to add an engine.
 func runInit(args []string) {
 	fs := flag.NewFlagSet("uci_gateway init", flag.ExitOnError)
-	configPath := fs.String("config", "", "path to write (default: auto-discovered)")
+	configPath := fs.String("config", "", "path to write (default: beside the binary)")
 	host := fs.String("host", "", "listen host")
 	port := fs.Int("port", 0, "listen port")
-	token := fs.String("token", "", "shared token for sessions and the admin API")
-	enginePath := fs.String("engine-path", "", "local UCI engine binary")
-	engineMax := fs.Int("engine-max", 0, "max concurrent local engines (0 = unlimited)")
-	upstream := fs.String("upstream", "", "upstream gateway to dial as compute")
-	upstreamToken := fs.String("upstream-token", "", "token presented to the upstream")
-	upstreamMode := fs.String("upstream-mode", "", "provider (default) or off")
-	nodeID := fs.String("node-id", "", "stable id announced to the upstream")
-	upstreamEnv := envFlags(fs)
+	listen := fs.String("listen", "", "full listen address")
+	enginePaths := stringSliceFlag(fs, "engine-path", "local UCI engine binary; repeatable")
+	engineArgs := stringSliceFlag(fs, "engine-arg", "argument for the --engine-path engines (repeatable)")
+	engineMax := fs.Int("engine-max", 0, "max concurrent sessions per engine")
+	token := fs.String("token", "", "shared token for ws-ucinet peers and the admin API")
 	_ = fs.Parse(args)
 
-	// Write beside the binary even when a legacy config exists (or is what the
-	// read path resolves to): reading prefers the new location, so init must
-	// not keep refreshing the old one.
 	path := *configPath
 	if path == "" {
 		p, err := config.DefaultGatewayConfigPath()
@@ -180,52 +159,26 @@ func runInit(args []string) {
 		path = p
 	}
 
-	// Start from the config the gateway would actually load, so re-running
-	// init to change one field inherits everything else.
 	cfg := gateway.DefaultConfig()
 	if existingPath := config.ResolveGatewayConfig(*configPath); existingPath != "" {
 		if existing, err := config.LoadGateway(existingPath); err == nil {
 			cfg = existing
 		}
 	}
-	if *host != "" || *port != 0 {
-		applyListen(&cfg.Listen, *host, *port)
+	if *listen != "" {
+		cfg.Listen = *listen
+	} else if *host != "" || *port != 0 {
+		cfg.Listen = applyListen(cfg.Listen, *host, *port)
+	}
+	if len(*enginePaths) > 0 {
+		applyEngineFlags(&cfg, *enginePaths, *engineArgs, *engineMax)
+	} else if *engineMax != 0 {
+		for i := range cfg.Engines {
+			cfg.Engines[i].MaxSessions = *engineMax
+		}
 	}
 	if *token != "" {
 		cfg.Token = *token
-	}
-	if *enginePath != "" {
-		cfg.Engine.Path = *enginePath
-	}
-	if *engineMax != 0 {
-		cfg.Engine.MaxSessions = *engineMax
-	}
-	if *upstream != "" {
-		cfg.Upstream.URL = *upstream
-	}
-	if *upstreamToken != "" {
-		cfg.Upstream.Token = *upstreamToken
-	}
-	if *upstreamMode != "" {
-		cfg.Upstream.Mode = *upstreamMode
-	}
-	if *nodeID != "" {
-		cfg.Upstream.NodeID = *nodeID
-	}
-	if cfg.Upstream.URL != "" && cfg.Upstream.Mode == "" {
-		cfg.Upstream.Mode = "provider"
-	}
-	var envErr error
-	if cfg.Upstream.Env, envErr = envkv.Merge(cfg.Upstream.Env, *upstreamEnv); envErr != nil {
-		fmt.Fprintln(os.Stderr, "uci_gateway init:", envErr)
-		os.Exit(2)
-	}
-	if cfg.Engine.Enabled() && cfg.Engine.MaxSessions == 0 {
-		// A home gateway left unlimited is a fork bomb waiting for a client.
-		cfg.Engine.MaxSessions = 4
-	}
-	if cfg.Upstream.Interval <= 0 {
-		cfg.Upstream.Interval = time.Second
 	}
 	if err := cfg.Validate(); err != nil {
 		fmt.Fprintln(os.Stderr, "uci_gateway init:", err)
@@ -238,29 +191,63 @@ func runInit(args []string) {
 
 	fmt.Printf("wrote %s\n", path)
 	fmt.Printf("  listen = %s\n", cfg.Listen)
-	if cfg.Engine.Path != "" {
-		fmt.Printf("  engine = %s (max %d)\n", cfg.Engine.Path, cfg.Engine.MaxSessions)
-	} else {
-		fmt.Println("  engine = (none — routing only)")
+	if len(cfg.Engines) == 0 {
+		fmt.Println("  engines = (none — inbound provider slots only)")
 	}
-	if cfg.Upstream.URL != "" {
-		fmt.Printf("  upstream = %s (%s)\n", cfg.Upstream.URL, cfg.Upstream.Mode)
+	for _, e := range cfg.Engines {
+		fmt.Printf("  engine %s = %s (max %d)\n", e.ID, e.Path, e.MaxSessions)
 	}
-	fmt.Printf("  state = %s\n", config.DefaultStatePath(path))
 	if cfg.Token != "" {
 		fmt.Println("  token = <set>")
 	}
-	if len(cfg.Upstream.Env) > 0 {
-		fmt.Printf("  upstream env = %s\n", strings.Join(envkv.Names(cfg.Upstream.Env), ", "))
-	}
+	fmt.Printf("  state = %s\n", config.DefaultStatePath(path))
 	fmt.Println("launch the gateway with no arguments to use it.")
 }
 
+// runConfig prints the effective configuration.
+func runConfig(args []string) {
+	fs := flag.NewFlagSet("uci_gateway config", flag.ExitOnError)
+	configPath := fs.String("config", "", "path to read (default: beside the binary)")
+	_ = fs.Parse(args)
+
+	path := config.ResolveGatewayConfig(*configPath)
+	cfg, err := config.LoadGateway(path)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "uci_gateway config:", err)
+		os.Exit(1)
+	}
+	if err := cfg.Validate(); err != nil {
+		fmt.Fprintln(os.Stderr, "uci_gateway config:", err)
+		os.Exit(2)
+	}
+	if path == "" {
+		fmt.Println("config = (none — defaults)")
+	} else {
+		fmt.Printf("config = %s\n", path)
+	}
+	fmt.Printf("listen = %s\n", cfg.Listen)
+	fmt.Printf("token = %s\n", redact(cfg.Token))
+	fmt.Printf("state = %s\n", config.DefaultStatePath(path))
+	if len(cfg.Engines) == 0 {
+		fmt.Println("engines = (none)")
+	}
+	for _, e := range cfg.Engines {
+		state := "enabled"
+		if e.Disabled {
+			state = "disabled"
+		}
+		fmt.Printf("engine.%s = %s (max %d, %s)\n", e.ID, e.Path, e.MaxSessions, state)
+		if len(e.Options) > 0 {
+			fmt.Printf("  options = %s\n", joinOptions(e.Options))
+		}
+	}
+}
+
 // applyListen merges --host/--port into an existing listen address.
-func applyListen(dst *string, host string, port int) {
+func applyListen(addr, host string, port int) string {
 	curHost, curPort := "0.0.0.0", "11717"
-	if h, p, err := splitHostPort(*dst); err == nil {
-		curHost, curPort = h, p
+	if i := strings.LastIndex(addr, ":"); i >= 0 {
+		curHost, curPort = addr[:i], addr[i+1:]
 	}
 	if host != "" {
 		curHost = host
@@ -268,29 +255,53 @@ func applyListen(dst *string, host string, port int) {
 	if port != 0 {
 		curPort = fmt.Sprint(port)
 	}
-	*dst = joinHostPort(curHost, curPort)
+	return curHost + ":" + curPort
 }
 
-func splitHostPort(addr string) (string, string, error) {
-	for i := len(addr) - 1; i >= 0; i-- {
-		if addr[i] == ':' {
-			return addr[:i], addr[i+1:], nil
+// applyEngineFlags replaces the engine list with one entry per --engine-path.
+func applyEngineFlags(cfg *gateway.Config, paths, args []string, max int) {
+	cfg.Engines = nil
+	for _, p := range paths {
+		cfg.Engines = append(cfg.Engines, gateway.EngineConfig{
+			Path:        p,
+			Args:        append([]string(nil), args...),
+			MaxSessions: max,
+		})
+	}
+}
+
+func redact(token string) string {
+	if token == "" {
+		return "(none)"
+	}
+	return "<set>"
+}
+
+func joinOptions(options map[string]string) string {
+	names := make([]string, 0, len(options))
+	for name := range options {
+		names = append(names, name)
+	}
+	sortStrings(names)
+	parts := make([]string, 0, len(names))
+	for _, name := range names {
+		parts = append(parts, name+"="+options[name])
+	}
+	return strings.Join(parts, ", ")
+}
+
+func sortStrings(s []string) {
+	for i := 1; i < len(s); i++ {
+		for j := i; j > 0 && s[j] < s[j-1]; j-- {
+			s[j], s[j-1] = s[j-1], s[j]
 		}
 	}
-	return addr, "", fmt.Errorf("no port")
 }
 
-func joinHostPort(host, port string) string {
-	if host == "" {
-		return ":" + port
-	}
-	return host + ":" + port
-}
-
-// envFlags registers the repeatable -e KEY=VALUE flag.
-func envFlags(fs *flag.FlagSet) *stringSlice {
+// stringSliceFlag registers a repeatable string flag.
+func stringSliceFlag(fs *flag.FlagSet, name, help string) *stringSlice {
 	var v stringSlice
-	fs.Var(&v, "e", "environment entry KEY=VALUE (or KEY to copy $KEY); repeatable")
+	fs.Var(&v, name, help)
 	return &v
 }
 

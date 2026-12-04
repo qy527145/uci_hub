@@ -1,6 +1,6 @@
 // Single-port serving for the Gateway. One HTTP server carries the React
-// console, the admin API and the WS uci_net endpoint; there is no raw TCP
-// transport any more, so no first-byte sniffing is needed.
+// console, the admin API and the ws-ucinet endpoint; there is no second port
+// and no first-byte sniffing.
 package gateway
 
 import (
@@ -16,8 +16,8 @@ import (
 	"uci_hub/internal/transport"
 )
 
-// Serve binds cfg.Listen and serves the console, admin API and WS uci_net.
-// It blocks until ctx ends or Close is called.
+// Serve binds the configured address and serves the console, admin API and
+// ws-ucinet. It blocks until ctx ends or Close is called.
 func (g *Server) Serve(ctx context.Context) error {
 	ln, err := net.Listen("tcp", g.cfg.Listen)
 	if err != nil {
@@ -26,7 +26,6 @@ func (g *Server) Serve(ctx context.Context) error {
 	wl := transport.NewWSListener(ln.Addr())
 	g.mu.Lock()
 	g.netLn = ln
-	g.wsLn = wl
 	g.mu.Unlock()
 
 	srv := g.httpServer(wl)
@@ -34,21 +33,15 @@ func (g *Server) Serve(ctx context.Context) error {
 	go func() {
 		for c := range wsConnIter(wl) {
 			// One goroutine per connection: a long session must never block
-			// the accept loop (that would serialize the whole gateway).
-			go g.serveConn(ctx, c)
+			// the accept loop.
+			go g.serveConn(c)
 		}
 	}()
-	go g.peerLoop(ctx)
-	go g.healthLoop(ctx)
 
 	g.mu.Lock()
-	engine := g.engine
-	backendCount := len(g.backends)
-	policy := g.cfg.Policy
+	engines := len(g.engines)
 	g.mu.Unlock()
-	g.log.Info("gateway listening", "addr", ln.Addr().String(),
-		"backends", backendCount, "engine", engine.Path,
-		"lifecycle", policy.Lifecycle, "scheduler", policy.Scheduler)
+	g.log.Info("gateway listening", "addr", ln.Addr().String(), "engines", engines)
 
 	select {
 	case <-ctx.Done():
@@ -61,22 +54,23 @@ func (g *Server) Serve(ctx context.Context) error {
 	return nil
 }
 
-// serveConn tracks one uci_net connection and runs the session loop.
-func (g *Server) serveConn(ctx context.Context, c transport.Conn) {
+// serveConn tracks one ws-ucinet connection for shutdown and hands it to the
+// role-specific handler.
+func (g *Server) serveConn(c transport.Conn) {
 	g.mu.Lock()
 	g.conns[c] = struct{}{}
+	closed := g.closed
 	g.mu.Unlock()
-
-	// A provider connection is handed to a backend slot pool; the pool (or
-	// Server.Close) owns it from then on. Every other connection is a consumer
-	// session that ends with the function.
-	transferred := g.handleConn(ctx, c)
-	g.mu.Lock()
-	delete(g.conns, c)
-	g.mu.Unlock()
-	if !transferred {
+	if closed {
 		_ = c.Close()
+		return
 	}
+	defer func() {
+		g.mu.Lock()
+		delete(g.conns, c)
+		g.mu.Unlock()
+	}()
+	g.handleConn(c)
 }
 
 // wsConnIter turns a WSListener into a channel iteration.
@@ -95,15 +89,12 @@ func wsConnIter(l *transport.WSListener) <-chan transport.Conn {
 	return ch
 }
 
-// httpServer builds the mux: WS endpoint, admin API, dashboard.
+// httpServer builds the mux: WS endpoint, admin API, console.
 func (g *Server) httpServer(wl *transport.WSListener) *http.Server {
 	mux := http.NewServeMux()
-	accept := func(rw http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc(transport.ClientWSPath, func(rw http.ResponseWriter, r *http.Request) {
 		transport.AcceptWS(rw, r, wl)
-	}
-	mux.HandleFunc(transport.ClientWSPath, accept)
-	// Older shells and tools dial /ucinet; keep it alive for them.
-	mux.HandleFunc(transport.DefaultWSPath, accept)
+	})
 	g.registerAdminRoutes(mux)
 	// Client binaries for the onboarding page: served from ./downloads (or
 	// $UCI_HUB_DOWNLOADS) when present; absent files just 404.
@@ -125,8 +116,6 @@ func (g *Server) httpServer(wl *transport.WSListener) *http.Server {
 	})
 	return &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 }
-
-// --- auth / status ----------------------------------------------------------
 
 // checkWebAuth enforces the shared token on the console/API via Bearer or
 // ?token= when one is configured.
@@ -153,82 +142,119 @@ type StatusSnapshot struct {
 	Version   string          `json:"version"`
 	UptimeSec int64           `json:"uptime_sec"`
 	Sessions  []SessionStatus `json:"sessions"`
-	Backends  []BackendStatus `json:"backends"`
+	Sources   []SourceStatus  `json:"sources"`
 }
 
-// SessionStatus is one entry in StatusSnapshot.Sessions.
+// SessionStatus is one consumer session.
 type SessionStatus struct {
 	ID         string `json:"id"`
-	Attached   bool   `json:"attached"`
+	Commands   int    `json:"commands"`
 	GoCount    int    `json:"go_count"`
 	LastActive string `json:"last_active"`
+	Backend    string `json:"backend,omitempty"`
 }
 
-// BackendStatus is one entry in StatusSnapshot.Backends.
-type BackendStatus struct {
-	Addr string `json:"addr"`
-	Name string `json:"name,omitempty"`
-	// MaxSessions is the backend's seat limit (0 = unlimited), so the console
-	// can draw the real capacity instead of a guess.
-	MaxSessions int `json:"max_sessions,omitempty"`
-	// Weight is the relative pick weight (see BackendConfig.Weight).
-	Weight    int    `json:"weight,omitempty"`
-	Sessions  int    `json:"sessions"`
+// SourceStatus is one place a session can run: the local engine or an inbound
+// compute machine.
+type SourceStatus struct {
+	Kind string `json:"kind"` // "engine" | "provider"
+	// ID is the engine id or the provider node id; the console uses it to
+	// toggle the source.
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Capacity  int    `json:"capacity"`
+	Load      int    `json:"load"`
+	Parked    int    `json:"parked,omitempty"`
+	Enabled   bool   `json:"enabled"`
 	Available bool   `json:"available"`
-	Local     bool   `json:"local,omitempty"`
-	Disabled  bool   `json:"disabled,omitempty"`
-	Provider  bool   `json:"provider,omitempty"`
-	Slots     int    `json:"slots,omitempty"`
-	Healthy   bool   `json:"healthy"`
-	LastProbe string `json:"last_probe,omitempty"`
-	LastError string `json:"last_error,omitempty"`
 }
 
 func (g *Server) statusSnapshot() StatusSnapshot {
 	g.mu.Lock()
-	sessions := make([]*Session, 0, len(g.session))
-	for _, s := range g.session {
+	sessions := make([]*session, 0, len(g.sessions))
+	for _, s := range g.sessions {
 		sessions = append(sessions, s)
 	}
-	backends := append([]*Backend(nil), g.backends...)
+	sources := make([]SourceStatus, 0, len(g.providers)+len(g.engines))
+	for _, e := range g.engines {
+		load := g.loads[e.ID]
+		available := e.Enabled() && (e.MaxSessions <= 0 || load < e.MaxSessions)
+		sources = append(sources, SourceStatus{
+			Kind:      "engine",
+			ID:        e.ID,
+			Name:      displayName(e),
+			Capacity:  e.MaxSessions,
+			Load:      load,
+			Enabled:   e.Enabled(),
+			Available: available,
+		})
+	}
+	for _, id := range g.providerIDsLocked() {
+		p := g.providers[id]
+		sources = append(sources, SourceStatus{
+			Kind:      "provider",
+			ID:        p.nodeID,
+			Name:      p.nodeID,
+			Capacity:  p.capacity,
+			Load:      p.load,
+			Parked:    p.parked(),
+			Enabled:   !p.disabled,
+			Available: !p.disabled && p.parked() > 0,
+		})
+	}
+	addr := g.cfg.Listen
+	if g.netLn != nil {
+		addr = g.netLn.Addr().String()
+	}
 	g.mu.Unlock()
 
 	snap := StatusSnapshot{
-		Addr:      g.Addr(),
+		Addr:      addr,
 		Version:   protocol.Version,
 		UptimeSec: int64(time.Since(g.startedAt).Seconds()),
 		Sessions:  []SessionStatus{},
-		Backends:  []BackendStatus{},
+		Sources:   sources,
 	}
 	for _, s := range sessions {
 		s.mu.Lock()
+		backendName := ""
+		if s.backend != nil {
+			backendName = s.backend.Source()
+		}
 		snap.Sessions = append(snap.Sessions, SessionStatus{
 			ID:         s.id,
-			Attached:   s.upstream != nil,
-			GoCount:    s.usage.goCount,
-			LastActive: time.Since(s.usage.lastActive).Truncate(time.Second).String(),
+			Commands:   s.commands,
+			GoCount:    s.goCount,
+			LastActive: time.Since(s.lastActive).Truncate(time.Second).String(),
+			Backend:    backendName,
 		})
 		s.mu.Unlock()
 	}
-	for _, b := range backends {
-		healthy, lastProbe, lastErr := b.HealthState()
-		entry := BackendStatus{
-			Addr:        b.Addr(),
-			MaxSessions: b.MaxSessions(),
-			Weight:      b.Weight(),
-			Sessions:    b.Load(),
-			Available:   b.Available(),
-			Local:       b.Local(),
-			Disabled:    b.Disabled(),
-			Provider:    b.Provider(),
-			Slots:       b.SlotCount(),
-			Healthy:     healthy,
-			LastError:   lastErr,
-		}
-		if !lastProbe.IsZero() {
-			entry.LastProbe = time.Since(lastProbe).Truncate(time.Second).String()
-		}
-		snap.Backends = append(snap.Backends, entry)
-	}
 	return snap
+}
+
+// listDownloads enumerates binaries available under the downloads directory so
+// onboarding pages only offer what actually exists.
+func listDownloads(prefixes ...string) []string {
+	dir := os.Getenv("UCI_HUB_DOWNLOADS")
+	if dir == "" {
+		dir = "downloads"
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return []string{}
+	}
+	out := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		for _, prefix := range prefixes {
+			if strings.HasPrefix(e.Name(), prefix) {
+				out = append(out, e.Name())
+				break
+			}
+		}
+	}
+	return out
 }
