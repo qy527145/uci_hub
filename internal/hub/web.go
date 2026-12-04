@@ -239,11 +239,11 @@ func (g *Server) statusSnapshot() StatusSnapshot {
 			Kind:        "provider",
 			ID:          p.nodeID,
 			Name:        p.nodeID,
-			MaxSessions: p.maxSessions,
-			Load:        p.load,
-			Parked:      p.parked(),
+			MaxSessions: p.limit(),
+			Load:        p.loadCount(),
+			Parked:      p.parkedCount(),
 			Enabled:     !p.disabled,
-			Available:   !p.disabled && p.parked() > 0,
+			Available:   !p.disabled && p.parkedCount() > 0,
 		})
 	}
 	addr := g.cfg.Listen

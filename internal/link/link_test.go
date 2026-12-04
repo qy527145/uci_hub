@@ -149,3 +149,67 @@ func TestKeepaliveKeepsLinkAlive(t *testing.T) {
 		t.Fatalf("link died: client=%v peer=%v", client.Alive(), peer.Alive())
 	}
 }
+
+// TestHeartbeatDropsSilentPeer covers the half-open case: the peer's socket is
+// still open at TCP level but nothing comes back. The dialer stops reading
+// after the handshake, so it never answers a ping; the accepting end has to
+// declare the link dead on its own.
+func TestHeartbeatDropsSilentPeer(t *testing.T) {
+	tr := transport.WS{}
+	ln, err := tr.Listen("127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+
+	accepted := make(chan *link.Link, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		l, err := link.Accept(conn, link.ServerConfig{
+			PingInterval: 40 * time.Millisecond,
+			IdleTimeout:  200 * time.Millisecond,
+		})
+		if err == nil {
+			accepted <- l
+		}
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, err := tr.Dial(ctx, ln.Addr().String())
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.Close()
+
+	hello := protocol.MustJSON(protocol.TypeHello, protocol.Hello{
+		Version:     protocol.Version,
+		Agent:       "test",
+		Role:        protocol.RoleProvider,
+		NodeID:      "silent",
+		MaxSessions: 1,
+	})
+	if err := conn.WriteMessage(hello); err != nil {
+		t.Fatalf("write hello: %v", err)
+	}
+	if _, err := conn.ReadMessage(); err != nil {
+		t.Fatalf("read welcome: %v", err)
+	}
+
+	var peer *link.Link
+	select {
+	case peer = <-accepted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("accept timed out")
+	}
+	t.Cleanup(func() { _ = peer.Close() })
+
+	select {
+	case <-peer.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("heartbeat kept a silent peer alive")
+	}
+}

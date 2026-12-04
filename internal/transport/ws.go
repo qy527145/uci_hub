@@ -152,6 +152,15 @@ func (c *wsConn) WriteMessage(m *protocol.Message) error {
 	return c.wc.Write(ctx, websocket.MessageBinary, payload)
 }
 
+// Ping sends a WebSocket control-frame ping and waits for the pong. Control
+// frames travel below the JSON envelope, so a peer answers them from its read
+// loop even while it is idle on the protocol level. When the socket is
+// half-open (peer slept, cable pulled, NAT dropped the mapping) the pong never
+// comes and ctx's deadline is what reports the link dead.
+func (c *wsConn) Ping(ctx context.Context) error {
+	return c.wc.Ping(ctx)
+}
+
 // Close tears the connection down without waiting for the peer's close frame.
 // Orderly shutdown is the protocol's own CLOSE message; blocking on the
 // WebSocket close handshake just stalls every caller when a peer has already

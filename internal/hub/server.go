@@ -203,9 +203,10 @@ func (g *Server) Close() error {
 // the peer declared.
 func (g *Server) handleConn(conn transport.Conn) {
 	l, err := link.Accept(conn, link.ServerConfig{
-		Token:       g.cfg.Token,
-		Agent:       protocol.Agent,
-		IdleTimeout: link.DefaultIdleTimeout,
+		Token:        g.cfg.Token,
+		Agent:        protocol.Agent,
+		PingInterval: link.DefaultPingInterval,
+		IdleTimeout:  link.DefaultIdleTimeout,
 	})
 	if err != nil {
 		g.log.Debug("hub: handshake failed", "err", err)
@@ -218,6 +219,10 @@ func (g *Server) handleConn(conn transport.Conn) {
 	}
 	g.serveConsumer(l)
 }
+
+// providerProbeTimeout bounds the pre-flight ping before a parked slot is
+// handed to a session. It only has to cover one round trip.
+const providerProbeTimeout = 3 * time.Second
 
 // bind reserves one engine session for a consumer. Local engines are preferred
 // while any has room; otherwise a parked provider slot is taken. It reports
@@ -289,25 +294,34 @@ func (g *Server) bindLocal(sessionID string) (*backend, error) {
 	}
 }
 
-// bindProvider takes one parked provider slot.
+// bindProvider takes one parked provider slot and confirms it still answers
+// before handing it to a session. The probe runs outside Server.mu: a dead
+// machine must not stall every other request while its pong never arrives.
 func (g *Server) bindProvider() (*backend, bool) {
 	g.mu.Lock()
-	defer g.mu.Unlock()
-	for _, id := range g.providerIDsLocked() {
+	ids := g.providerIDsLocked()
+	g.mu.Unlock()
+	for _, id := range ids {
+		g.mu.Lock()
 		p := g.providers[id]
-		if p.disabled {
+		disabled := p == nil || p.disabled
+		g.mu.Unlock()
+		if disabled {
 			continue
 		}
 		l := p.take()
 		if l == nil {
 			continue
 		}
-		if err := l.Ping(); err != nil {
+		if err := l.Probe(providerProbeTimeout); err != nil {
 			p.release()
 			_ = l.Close()
 			continue
 		}
-		return newLinkBackend("node:"+p.nodeID, l, p.release), true
+		return newLinkBackend("node:"+p.nodeID, l, func() {
+			p.release()
+			g.retireProvider(p)
+		}), true
 	}
 	return nil, false
 }

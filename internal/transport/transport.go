@@ -15,6 +15,10 @@ import (
 type Conn interface {
 	ReadMessage() (*protocol.Message, error)
 	WriteMessage(*protocol.Message) error
+	// Ping probes the peer at the transport level and waits for its reply.
+	// It returns the context error when no reply arrives in time, which is the
+	// only reliable way to tell a half-open socket from a quiet one.
+	Ping(ctx context.Context) error
 	Close() error
 	LocalAddr() net.Addr
 	RemoteAddr() net.Addr

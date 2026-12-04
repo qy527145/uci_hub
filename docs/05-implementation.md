@@ -38,10 +38,10 @@ l.SendOutput(line)    // 写 UCI_OUT
 l.Commands() <-chan string   // 收 UCI_IN
 l.Outputs()  <-chan string   // 收 UCI_OUT
 l.Role() / NodeID() / Capacity() / SessionID()
-l.Ping() / Done() / Close() / Kill()
+l.Probe(timeout) / Done() / Close() / Kill()
 ```
 
-握手两端共用一套读循环；`Dial` 负责发 `PING`，`Accept` 启动空闲计时器。谁用哪个通道由调用方按端口角色决定。
+握手两端共用一套读循环和同一套心跳：`Dial` 与 `Accept` 都会每 5s 发 WebSocket 控制帧 ping，10s 收不到 pong 就断开。谁用哪个通道由调用方按端口角色决定。
 
 ### hub.Server
 

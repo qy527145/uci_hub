@@ -31,7 +31,7 @@ export default function Overview({ status }: { status: Status | null }) {
     <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 18 }}>
       <Card title="运行概览" subtitle="实时状态，每 2 秒刷新">
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 24 }}>
-          <Stat label="Uptime" value={s ? uptime(s.uptime_sec) : '—'} hint={s?.addr} />
+          <Stat label="Uptime" value={s ? uptime(s.uptime_sec) : '—'} />
           <Stat label="在线会话" value={s?.sessions.length ?? 0} hint={`${used} 个会话在用`} tone={used ? 'baize' : undefined} />
           <Stat
             label="算力来源"

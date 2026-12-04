@@ -479,3 +479,28 @@ func getStatus(t *testing.T, url, token string) int {
 	defer resp.Body.Close()
 	return resp.StatusCode
 }
+
+// TestProviderSlotLeavesPoolWhenLinkCloses guards the console's liveness: a
+// compute machine that hung up must stop being advertised at once, not on the
+// next session's take.
+func TestProviderSlotLeavesPoolWhenLinkCloses(t *testing.T) {
+	addr, stop := testutil.StartHub(t, hub.DefaultConfig())
+	defer stop()
+
+	l := dialProvider(t, addr, "node-gone", 1, nil)
+	if !testutil.WaitFor(t, 5*time.Second, func() bool {
+		s := statusOf(t, addr)
+		return len(s.Sources) == 1 && s.Sources[0].Available && s.Sources[0].Parked == 1
+	}) {
+		t.Fatalf("provider never parked: %+v", statusOf(t, addr).Sources)
+	}
+
+	if err := l.Close(); err != nil {
+		t.Fatalf("close provider: %v", err)
+	}
+	if !testutil.WaitFor(t, 2*time.Second, func() bool {
+		return len(statusOf(t, addr).Sources) == 0
+	}) {
+		t.Fatalf("provider still listed after its link closed: %+v", statusOf(t, addr).Sources)
+	}
+}

@@ -14,7 +14,6 @@ import (
 	"errors"
 	"fmt"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"uci_hub/internal/protocol"
@@ -22,10 +21,12 @@ import (
 )
 
 const (
-	// DefaultPingInterval is how often a dialer pings a quiet link.
-	DefaultPingInterval = 20 * time.Second
-	// DefaultIdleTimeout closes a link that has heard nothing for this long.
-	DefaultIdleTimeout = 90 * time.Second
+	// DefaultPingInterval is how often each end probes the peer. Both ends
+	// probe, so a dead compute node or client is noticed from either side.
+	DefaultPingInterval = 5 * time.Second
+	// DefaultIdleTimeout is how long a probe may go unanswered before the link
+	// is called dead. Detection therefore takes at most PingInterval+this.
+	DefaultIdleTimeout = 10 * time.Second
 	// DefaultDialTimeout bounds the TCP/WS dial and the handshake.
 	DefaultDialTimeout = 15 * time.Second
 	// handshakeTimeout bounds the HELLO/WELCOME/AUTH exchange.
@@ -64,8 +65,11 @@ type ServerConfig struct {
 	Token string
 	// Agent is advertised in WELCOME.
 	Agent string
-	// IdleTimeout closes a peer that has heard nothing for this long.
-	IdleTimeout time.Duration
+	// PingInterval and IdleTimeout drive the heartbeats this end sends; the
+	// accepting end probes too, so it does not depend on the dialer to notice
+	// a half-open link.
+	PingInterval time.Duration
+	IdleTimeout  time.Duration
 }
 
 // Link is one live ws-ucinet connection.
@@ -85,8 +89,6 @@ type Link struct {
 
 	errMu sync.Mutex
 	err   error
-
-	lastRecv atomic.Int64 // unix nanos
 }
 
 // Dial connects to addr and completes the handshake as the dialing end.
@@ -194,8 +196,7 @@ func Dial(ctx context.Context, t transport.Transport, addr string, cfg DialConfi
 	l.maxSessions = cfg.MaxSessions
 	l.peerAgent = welcome.Agent
 	l.sessionID = sid
-	l.start()
-	go l.keepalive(cfg.PingInterval)
+	l.start(cfg.PingInterval, cfg.IdleTimeout)
 	return l, nil
 }
 
@@ -205,6 +206,9 @@ func Dial(ctx context.Context, t transport.Transport, addr string, cfg DialConfi
 func Accept(conn transport.Conn, cfg ServerConfig) (*Link, error) {
 	if cfg.IdleTimeout <= 0 {
 		cfg.IdleTimeout = DefaultIdleTimeout
+	}
+	if cfg.PingInterval <= 0 {
+		cfg.PingInterval = DefaultPingInterval
 	}
 	agent := cfg.Agent
 	if agent == "" {
@@ -282,8 +286,7 @@ func Accept(conn transport.Conn, cfg ServerConfig) (*Link, error) {
 	l.maxSessions = hello.MaxSessions
 	l.peerAgent = hello.Agent
 	l.sessionID = sid
-	l.start()
-	go l.watchIdle(cfg.IdleTimeout)
+	l.start(cfg.PingInterval, cfg.IdleTimeout)
 	return l, nil
 }
 
@@ -294,13 +297,13 @@ func newLink(conn transport.Conn) *Link {
 		out:  make(chan string, lineBuffer),
 		done: make(chan struct{}),
 	}
-	l.lastRecv.Store(time.Now().UnixNano())
 	return l
 }
 
-// start launches the read loop and the idle watchdog.
-func (l *Link) start() {
+// start launches the read loop and the heartbeat.
+func (l *Link) start(ping, wait time.Duration) {
 	go l.readLoop()
+	go l.heartbeat(ping, wait)
 }
 
 func (l *Link) readLoop() {
@@ -316,7 +319,6 @@ func (l *Link) readLoop() {
 			l.setErr(err)
 			return
 		}
-		l.lastRecv.Store(time.Now().UnixNano())
 		switch m.Type {
 		case protocol.TypeUCIIn:
 			line, err := m.Line()
@@ -368,9 +370,12 @@ func (l *Link) shutdown() {
 	})
 }
 
-// keepalive pings a quiet link so middleboxes keep the mapping open and the
-// peer's idle timeout stays satisfied.
-func (l *Link) keepalive(every time.Duration) {
+// heartbeat is the liveness probe both ends run: every interval it sends a
+// WebSocket ping and waits for the pong. A half-open connection — the peer's
+// host asleep, its NAT mapping dropped, the cable pulled — fails here even
+// though writes to the local socket buffer still succeed, and closing the
+// transport is what unblocks the read loop and ends the link.
+func (l *Link) heartbeat(every, wait time.Duration) {
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
 	for {
@@ -378,43 +383,24 @@ func (l *Link) keepalive(every time.Duration) {
 		case <-l.done:
 			return
 		case <-ticker.C:
-			if time.Since(time.Unix(0, l.lastRecv.Load())) > 3*every {
-				l.setErr(errors.New("link: idle timeout"))
-				_ = l.conn.Close()
-				return
-			}
-			_ = l.Ping()
 		}
-	}
-}
-
-// watchIdle closes a link whose peer has gone quiet. The accepting end does not
-// ping; it relies on the dialer's keepalive, and on the Hub pinging parked
-// provider slots itself.
-func (l *Link) watchIdle(idle time.Duration) {
-	ticker := time.NewTicker(idle / 3)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-l.done:
+		ctx, cancel := context.WithTimeout(context.Background(), wait)
+		err := l.conn.Ping(ctx)
+		cancel()
+		if err != nil {
+			l.setErr(fmt.Errorf("link: heartbeat: %w", err))
+			_ = l.conn.Close()
 			return
-		case <-ticker.C:
-			if time.Since(time.Unix(0, l.lastRecv.Load())) > idle {
-				l.setErr(errors.New("link: idle timeout"))
-				_ = l.conn.Close()
-				return
-			}
 		}
 	}
 }
 
-// Ping sends a keepalive probe.
-func (l *Link) Ping() error {
-	return l.conn.WriteMessage(&protocol.Message{
-		Type:      protocol.TypePing,
-		SessionID: l.sessionID,
-		Payload:   []byte(fmt.Sprintf("%d", time.Now().UnixNano())),
-	})
+// Probe checks that the peer is still answering before a link is handed to a
+// session. It is the same transport ping as the heartbeat, run on demand.
+func (l *Link) Probe(wait time.Duration) error {
+	ctx, cancel := context.WithTimeout(context.Background(), wait)
+	defer cancel()
+	return l.conn.Ping(ctx)
 }
 
 // Send writes one UCI command line (UCI_IN) to the peer.

@@ -67,7 +67,7 @@ func TestLoadShellDefaults(t *testing.T) {
 	if cfg.Mode != shell.ModeClient || cfg.MaxSessions != 1 {
 		t.Fatalf("defaults = %+v", cfg)
 	}
-	if cfg.PingInterval != 20*time.Second {
+	if cfg.PingInterval != 5*time.Second {
 		t.Fatalf("ping interval = %v", cfg.PingInterval)
 	}
 }
