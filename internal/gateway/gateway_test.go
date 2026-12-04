@@ -36,13 +36,13 @@ func dialConsumer(t *testing.T, addr string) *link.Link {
 
 // dialProvider plugs a provider port in and serves commands with handle until
 // ctx ends.
-func dialProvider(t *testing.T, addr, node string, capacity int, handle func(line string) []string) *link.Link {
+func dialProvider(t *testing.T, addr, node string, maxSessions int, handle func(line string) []string) *link.Link {
 	t.Helper()
 	l, err := link.Dial(context.Background(), transport.WS{},
 		transport.WithPath(addr, transport.ClientWSPath), link.DialConfig{
 			Role:         protocol.RoleProvider,
 			NodeID:       node,
-			Capacity:     capacity,
+			MaxSessions:  maxSessions,
 			PingInterval: time.Second,
 			IdleTimeout:  5 * time.Second,
 		})

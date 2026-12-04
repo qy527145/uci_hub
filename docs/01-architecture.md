@@ -91,7 +91,7 @@ GW_B 用 --engine-path 拉起 ./uci_shell --mode client --addr ws://GW_A/uci_net
 
 一个客户端会话需要一份算力。绑定按以下顺序进行，一次绑定，会话期间不迁移：
 
-1. **本地引擎**：在启用中的引擎里挑负载最低、还有席位的那个（`engines[].max_sessions`）→ spawn 一个引擎进程；某个引擎启动失败就换下一个。
+1. **本地引擎**：在启用中的引擎里挑负载最低、还有余量的那个（`engines[].max_sessions`）→ spawn 一个引擎进程；某个引擎启动失败就换下一个。
 2. **拨入算力**：按节点 ID 稳定顺序，取一个空闲槽位（一条已握手的 provider 链接）。
 3. 都没有 → 会话保持连接，每条命令回一行 `info string uci_hub: no compute available`；算力端上线后下一条命令即可绑定。
 

@@ -204,13 +204,13 @@ type SourceStatus struct {
 	Kind string `json:"kind"` // "engine" | "provider"
 	// ID is the engine id or the provider node id; the console uses it to
 	// toggle the source.
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	Capacity  int    `json:"capacity"`
-	Load      int    `json:"load"`
-	Parked    int    `json:"parked,omitempty"`
-	Enabled   bool   `json:"enabled"`
-	Available bool   `json:"available"`
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	MaxSessions int    `json:"max_sessions"`
+	Load        int    `json:"load"`
+	Parked      int    `json:"parked,omitempty"`
+	Enabled     bool   `json:"enabled"`
+	Available   bool   `json:"available"`
 }
 
 func (g *Server) statusSnapshot() StatusSnapshot {
@@ -224,26 +224,26 @@ func (g *Server) statusSnapshot() StatusSnapshot {
 		load := g.loads[e.ID]
 		available := e.Enabled() && (e.MaxSessions <= 0 || load < e.MaxSessions)
 		sources = append(sources, SourceStatus{
-			Kind:      "engine",
-			ID:        e.ID,
-			Name:      displayName(e),
-			Capacity:  e.MaxSessions,
-			Load:      load,
-			Enabled:   e.Enabled(),
-			Available: available,
+			Kind:        "engine",
+			ID:          e.ID,
+			Name:        displayName(e),
+			MaxSessions: e.MaxSessions,
+			Load:        load,
+			Enabled:     e.Enabled(),
+			Available:   available,
 		})
 	}
 	for _, id := range g.providerIDsLocked() {
 		p := g.providers[id]
 		sources = append(sources, SourceStatus{
-			Kind:      "provider",
-			ID:        p.nodeID,
-			Name:      p.nodeID,
-			Capacity:  p.capacity,
-			Load:      p.load,
-			Parked:    p.parked(),
-			Enabled:   !p.disabled,
-			Available: !p.disabled && p.parked() > 0,
+			Kind:        "provider",
+			ID:          p.nodeID,
+			Name:        p.nodeID,
+			MaxSessions: p.maxSessions,
+			Load:        p.load,
+			Parked:      p.parked(),
+			Enabled:     !p.disabled,
+			Available:   !p.disabled && p.parked() > 0,
 		})
 	}
 	addr := g.cfg.Listen

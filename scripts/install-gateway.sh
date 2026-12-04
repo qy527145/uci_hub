@@ -55,7 +55,7 @@ fi
 
 set -- --host "$HOST" --port "$PORT"
 [ -n "$TOKEN" ] && set -- "$@" --token "$TOKEN"
-[ -n "$ENGINE_PATH" ] && set -- "$@" --engine-path "$ENGINE_PATH" --engine-max "$MAX_SESSIONS"
+[ -n "$ENGINE_PATH" ] && set -- "$@" --engine-path "$ENGINE_PATH" --engine-max-sessions "$MAX_SESSIONS"
 "$BIN_DIR/uci_gateway" init --config "$CONF_DIR/gateway.toml" "$@"
 
 # Engine options and a display name are file-only.

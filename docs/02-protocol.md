@@ -44,7 +44,7 @@ ws-ucinet 是 stdio-uci 的网络兄弟：承载的仍然是 UCI 的行文本，
 
 | type | 方向 | 说明 |
 |------|------|------|
-| `HELLO` | 拨号方 → 接受方 | 身份声明：版本、实现名、`role`、`node_id`、`capacity` |
+| `HELLO` | 拨号方 → 接受方 | 身份声明：版本、实现名、`role`、`node_id`、`max_sessions` |
 | `WELCOME` | 接受方 → 拨号方 | 接受：版本、实现名、`session_id`、`auth_required`、回显 `role` |
 | `AUTH` | 拨号方 → 接受方 | 令牌 |
 | `AUTH_OK` / `AUTH_FAIL` | 接受方 → 拨号方 | 鉴权结果（失败时 `error` 带原因） |
@@ -83,13 +83,13 @@ ws-ucinet 是 stdio-uci 的网络兄弟：承载的仍然是 UCI 的行文本，
   "agent": "uci_hub/0.3.0",
   "role": "provider",        // "consumer"（缺省）或 "provider"
   "node_id": "build-01-a1b2",// role=provider 时必填，跨重连稳定
-  "capacity": 4              // provider 的总并发会话数
+  "max_sessions": 4          // provider 的总并发会话上限
 }
 ```
 
 - `role` 决定两边各持哪个端口；接受方在 `WELCOME.role` 里回显它接受的身份。
 - `node_id` 标识**机器**而不是连接：同一个节点的多条链接在网关聚合成一个算力来源。它必须跨重连、跨重启稳定（shell 默认由主机名 + 地址 + 引擎路径派生）。
-- `capacity` 只在 provider 链接上有意义：它是这台机器愿意提供的会话总数，也是它保持的链接数。
+- `max_sessions` 只在 provider 链接上有意义：它是这台机器愿意提供的并发会话上限，也是它保持的链接数。
 
 ### WELCOME
 

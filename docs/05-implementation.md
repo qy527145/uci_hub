@@ -49,7 +49,7 @@ l.Ping() / Done() / Close() / Kill()
 sessions map[id]*session      客户端会话
 providers map[nodeID]*provider 拨入的算力节点
 engines []EngineConfig        本地引擎列表
-loads map[engineID]int        每个引擎已用席位数
+loads map[engineID]int        每个引擎已用会话数
 ```
 
 一次绑定（`Server.bind`）：先在启用中、未满、负载最低的本地引擎上 spawn 进程（失败换下一个），再按节点 ID 稳定顺序取一个 parked 链接；都失败则返回 `errNoCompute`。会话会保留这个错误，仅发一次 `info string`。
@@ -61,7 +61,7 @@ loads map[engineID]int        每个引擎已用席位数
 ### shell
 
 - `clientRunner`：stdin → `l.Send`，`l.Outputs()` → stdout；断线缓冲、退避重连、首次连接失败时对 `uci`/`isready` 本地兜底并在连上后补发；`quit`/stdin 关闭时用一次 `isready` 排空在途搜索。
-- `server`：按 `--slots` 维持链接；每条链接在收到第一条命令时 `engine.StartSession`，引擎输出写 `UCI_OUT`；引擎退出即关链路，外层重连。
+- `server`：按 `--max-sessions` 维持链接；每条链接在收到第一条命令时 `engine.StartSession`，引擎输出写 `UCI_OUT`；引擎退出即关链路，外层重连。
 
 ## 3. 控制台
 
@@ -69,7 +69,7 @@ loads map[engineID]int        每个引擎已用席位数
 
 | 页面 | 内容 |
 |------|------|
-| 概览 | uptime、会话、算力来源（容量格、已用、待命链接）、在线会话；只读 |
+| 概览 | uptime、会话、算力来源（会话格、已用、待命链接）、在线会话；只读 |
 | 管理后台 | 管理令牌解锁；本地引擎列表（显示名、路径、并发上限、`Name = Value` 选项）、拨入算力节点启停、服务策略占位 |
 | 接入引导 | 客户端/算力端命令（按浏览器地址重写）、含下载的一键命令、按平台区分的 shell 下载、端口表 |
 

@@ -50,9 +50,9 @@ type Config struct {
 	Token string
 	// Mode is "client" (default) or "server".
 	Mode string
-	// Slots is how many provider links a server-mode shell keeps open. Each
-	// link is one engine session.
-	Slots int
+	// MaxSessions is how many concurrent sessions a server-mode shell offers.
+	// It keeps that many provider links open, one engine session per link.
+	MaxSessions int
 	// NodeID identifies this machine to the gateway across reconnects. Empty
 	// derives a stable value from the address and the engine path.
 	NodeID string
@@ -77,7 +77,7 @@ type Config struct {
 func DefaultConfig() Config {
 	return Config{
 		Mode:         ModeClient,
-		Slots:        1,
+		MaxSessions:  1,
 		PingInterval: link.DefaultPingInterval,
 		IdleTimeout:  link.DefaultIdleTimeout,
 	}
@@ -110,8 +110,8 @@ func (c *Config) Validate() error {
 	default:
 		return fmt.Errorf("shell: unknown mode %q (want client or server)", c.Mode)
 	}
-	if c.Slots <= 0 {
-		c.Slots = 1
+	if c.MaxSessions <= 0 {
+		c.MaxSessions = 1
 	}
 	if c.PingInterval <= 0 {
 		c.PingInterval = link.DefaultPingInterval
@@ -645,14 +645,18 @@ func dialHint(errMsg string) string {
 
 // --- server mode ------------------------------------------------------------
 
-// runServer keeps cfg.Slots provider links open to the gateway. Each link is
+// runServer keeps cfg.MaxSessions provider links open to the gateway. Each link is
 // one engine session; the engine is spawned when the gateway sends its first
-// command, so idle slots cost nothing.
+// command, so idle sessions cost nothing.
 func runServer(ctx context.Context, cfg Config, stderr io.Writer) error {
-	fmt.Fprintf(stderr, "uci_hub: shell %s -> %s (server, %d slots, engine %s)\n",
-		protocol.Agent, cfg.Addr, cfg.Slots, cfg.Engine.Path)
+	unit := "sessions"
+	if cfg.MaxSessions == 1 {
+		unit = "session"
+	}
+	fmt.Fprintf(stderr, "uci_hub: shell %s -> %s (server, %d %s, engine %s)\n",
+		protocol.Agent, cfg.Addr, cfg.MaxSessions, unit, cfg.Engine.Path)
 	var wg sync.WaitGroup
-	for i := 0; i < cfg.Slots; i++ {
+	for i := 0; i < cfg.MaxSessions; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -676,7 +680,7 @@ func serveSlot(ctx context.Context, cfg Config) {
 			Agent:        protocol.Agent,
 			Role:         protocol.RoleProvider,
 			NodeID:       nodeID(cfg),
-			Capacity:     cfg.Slots,
+			MaxSessions:  cfg.MaxSessions,
 			PingInterval: cfg.PingInterval,
 			IdleTimeout:  cfg.IdleTimeout,
 		})

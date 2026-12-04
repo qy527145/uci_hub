@@ -18,7 +18,7 @@ func TestLinePreservesBytes(t *testing.T) {
 }
 
 func TestJSONPayload(t *testing.T) {
-	m, err := JSON(TypeHello, Hello{Version: Version, Role: RoleProvider, NodeID: "n1", Capacity: 4})
+	m, err := JSON(TypeHello, Hello{Version: Version, Role: RoleProvider, NodeID: "n1", MaxSessions: 4})
 	if err != nil {
 		t.Fatalf("JSON: %v", err)
 	}
@@ -29,7 +29,7 @@ func TestJSONPayload(t *testing.T) {
 	if err := m.Decode(&h); err != nil {
 		t.Fatalf("Decode: %v", err)
 	}
-	if h.NodeID != "n1" || h.Capacity != 4 {
+	if h.NodeID != "n1" || h.MaxSessions != 4 {
 		t.Fatalf("hello = %+v", h)
 	}
 }

@@ -142,7 +142,7 @@ export default function Engine() {
           </Button>
         }
       >
-        <Table headers={['引擎', '路径', '席位', '已用', '状态', '操作']}>
+        <Table headers={['引擎', '路径', '会话上限', '已用', '状态', '操作']}>
           {rows.length ? (
             rows.map((e) => {
               const src = sourceOf(e.id)
@@ -198,7 +198,7 @@ export default function Engine() {
           并保持连接，等算力上线后再发命令即可。
         </p>
         <p style={{ fontSize: '0.8rem', color: 'var(--slate)', lineHeight: 1.7, marginTop: 8 }}>
-          启用/停用和删除只影响新会话；已经绑定到某个引擎的会话继续运行到结束，释放席位后才会重新参与调度。
+          启用/停用和删除只影响新会话；已经绑定到某个引擎的会话继续运行到结束，会话释放后才会重新参与调度。
         </p>
       </Card>
 

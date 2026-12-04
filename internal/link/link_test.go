@@ -96,12 +96,12 @@ func TestHandshakeAndLines(t *testing.T) {
 
 func TestProviderRoleIsEchoed(t *testing.T) {
 	client, peer := pair(t,
-		link.DialConfig{Role: protocol.RoleProvider, NodeID: "node-1", Capacity: 3,
+		link.DialConfig{Role: protocol.RoleProvider, NodeID: "node-1", MaxSessions: 3,
 			PingInterval: time.Second, IdleTimeout: 5 * time.Second},
 		link.ServerConfig{})
 
-	if peer.Role() != protocol.RoleProvider || peer.NodeID() != "node-1" || peer.Capacity() != 3 {
-		t.Fatalf("peer hello = role %q node %q cap %d", peer.Role(), peer.NodeID(), peer.Capacity())
+	if peer.Role() != protocol.RoleProvider || peer.NodeID() != "node-1" || peer.MaxSessions() != 3 {
+		t.Fatalf("peer hello = role %q node %q cap %d", peer.Role(), peer.NodeID(), peer.MaxSessions())
 	}
 	if client.Role() != protocol.RoleProvider {
 		t.Fatalf("client role = %q", client.Role())

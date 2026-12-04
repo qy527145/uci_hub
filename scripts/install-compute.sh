@@ -75,7 +75,7 @@ if [ -n "$NNUE_URL" ]; then
     fetch "$NNUE_URL" "$(dirname "$ENGINE_PATH")/net.nnue"
 fi
 
-set -- --addr "$GW_URL" --mode server --engine-path "$ENGINE_PATH" --slots "$SLOTS"
+set -- --addr "$GW_URL" --mode server --engine-path "$ENGINE_PATH" --max-sessions "$SLOTS"
 [ -n "$TOKEN" ] && set -- "$@" --token "$TOKEN"
 [ -n "$NODE_ID" ] && set -- "$@" --node-id "$NODE_ID"
 "$BIN_DIR/uci_shell" init --config "$CONF_DIR/shell.toml" "$@"
@@ -104,5 +104,5 @@ EOF
 systemctl daemon-reload
 systemctl enable --now uci_shell_compute.service
 
-say "compute attached to $GW_URL with $SLOTS slots"
+say "compute attached to $GW_URL with $SLOTS sessions"
 say "engine: $ENGINE_PATH"

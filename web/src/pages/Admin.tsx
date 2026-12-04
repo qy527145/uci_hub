@@ -38,12 +38,12 @@ function Providers() {
       subtitle="算力端用 uci_shell --mode server 拨上来；停用只拒绝新会话"
       actions={error ? <span style={{ color: 'var(--clay)', fontSize: '0.74rem' }}>{error}</span> : undefined}
     >
-      <Table headers={['节点', '席位', '已用', '待命链接', '状态', '操作']}>
+      <Table headers={['节点', '会话上限', '已用', '待命链接', '状态', '操作']}>
         {nodes.length ? (
           nodes.map((s) => (
             <tr key={s.id}>
               <Td mono>{s.id}</Td>
-              <Td mono>{s.capacity || '∞'}</Td>
+              <Td mono>{s.max_sessions || '∞'}</Td>
               <Td mono>{s.load}</Td>
               <Td mono>{s.parked ?? 0}</Td>
               <Td>

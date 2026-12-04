@@ -42,14 +42,14 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprint(os.Stdout, `uci_gateway — ws-ucinet hub: console + admin API + engine slots
+	fmt.Fprint(os.Stdout, `uci_gateway — ws-ucinet hub: console + admin API + engine sessions
 
 usage:
   uci_gateway [--host 0.0.0.0] [--port 11717] [--listen HOST:PORT]
-              [--engine-path PATH] [--engine-arg ARG]... [--engine-max N]
+              [--engine-path PATH]... [--engine-arg ARG]... [--engine-max-sessions N]
               [--token TOKEN] [--config PATH] [--state PATH]
   uci_gateway init [--config PATH] [--host HOST] [--port PORT]
-                   [--engine-path PATH] [--engine-max N] [--token TOKEN]
+                   [--engine-path PATH]... [--engine-max-sessions N] [--token TOKEN]
   uci_gateway config [--config PATH]
   uci_gateway version
 
@@ -60,16 +60,21 @@ One port carries three things:
 
 Every connection declares its port in HELLO:
   role = "consumer"  a client shell plugs in (公口 → 母口)
-  role = "provider"  a compute shell offers slots (母口 → 公口)
+  role = "provider"  a compute shell offers sessions (母口 → 公口)
 
 The gateway never dials anybody. To add compute, run on the compute machine:
   uci_shell --addr ws://THIS_HOST:11717/uci_net --mode server --engine-path ENGINE
 
-With --engine-path set, this gateway also serves its own engine, --engine-max
-sessions at a time (default 4).
+With --engine-path set, this gateway also serves its own engine, up to
+--engine-max-sessions concurrent sessions per engine (default 4).
 
-The console's admin surface (engine list, compute switches) is opened from the
-sidebar. Set ADMIN_TOKEN (env or --admin-token) to require a token there;
+Compute machines declare their own limit: uci_shell --mode server
+--max-sessions N keeps N links parked, one engine session per link.
+The admin page shows both numbers as "max sessions" and only lets you edit the
+local engines; a compute node's limit stays with the machine that announced it.
+
+The console's admin surface (engine list, compute switches) has no nav entry:
+open /#/admin. Set ADMIN_TOKEN (env or --admin-token) to require a token there;
 without it the admin page is open to anyone who can reach the console.
 
 Without flags the gateway reads gateway.toml beside the binary (write it with
@@ -86,7 +91,7 @@ func run(args []string, log *slog.Logger) {
 	state := fs.String("state", "", "admin state file (default: derived from the config path)")
 	enginePaths := stringSliceFlag(fs, "engine-path", "local UCI engine binary; repeatable")
 	engineArgs := stringSliceFlag(fs, "engine-arg", "argument for the --engine-path engines (repeatable)")
-	engineMax := fs.Int("engine-max", 0, "max concurrent sessions per flagged engine (0 = default 4)")
+	engineMax := fs.Int("engine-max-sessions", 0, "max concurrent sessions per flagged engine (0 = default 4)")
 	token := fs.String("token", "", "shared token for ws-ucinet peers and the console")
 	adminToken := fs.String("admin-token", "", "token required by the admin surface (default: $ADMIN_TOKEN)")
 	_ = fs.Parse(args)
@@ -156,7 +161,7 @@ func runInit(args []string) {
 	listen := fs.String("listen", "", "full listen address")
 	enginePaths := stringSliceFlag(fs, "engine-path", "local UCI engine binary; repeatable")
 	engineArgs := stringSliceFlag(fs, "engine-arg", "argument for the --engine-path engines (repeatable)")
-	engineMax := fs.Int("engine-max", 0, "max concurrent sessions per engine")
+	engineMax := fs.Int("engine-max-sessions", 0, "max concurrent sessions per engine")
 	token := fs.String("token", "", "shared token for ws-ucinet peers and the console")
 	adminToken := fs.String("admin-token", "", "token required by the admin surface (default: $ADMIN_TOKEN)")
 	_ = fs.Parse(args)

@@ -24,7 +24,7 @@ func TestLoadShell(t *testing.T) {
 addr = "ws://192.168.1.5:11717/uci_net"
 token = "secret"
 mode = "server"
-slots = 4
+max_sessions = 4
 ping_interval = "5s"
 idle_timeout = "45s"
 
@@ -45,8 +45,8 @@ Threads = "8"
 	if cfg.Addr != "ws://192.168.1.5:11717/uci_net" || cfg.Token != "secret" {
 		t.Fatalf("addr/token = %q %q", cfg.Addr, cfg.Token)
 	}
-	if cfg.Mode != shell.ModeServer || cfg.Slots != 4 {
-		t.Fatalf("mode/slots = %q %d", cfg.Mode, cfg.Slots)
+	if cfg.Mode != shell.ModeServer || cfg.MaxSessions != 4 {
+		t.Fatalf("mode/max_sessions = %q %d", cfg.Mode, cfg.MaxSessions)
 	}
 	if cfg.PingInterval != 5*time.Second || cfg.IdleTimeout != 45*time.Second {
 		t.Fatalf("durations = %v %v", cfg.PingInterval, cfg.IdleTimeout)
@@ -64,7 +64,7 @@ func TestLoadShellDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadShell: %v", err)
 	}
-	if cfg.Mode != shell.ModeClient || cfg.Slots != 1 {
+	if cfg.Mode != shell.ModeClient || cfg.MaxSessions != 1 {
 		t.Fatalf("defaults = %+v", cfg)
 	}
 	if cfg.PingInterval != 20*time.Second {
@@ -162,7 +162,7 @@ func TestWriteShellRoundTrip(t *testing.T) {
 	want.Mode = shell.ModeServer
 	want.Insecure = true
 	want.CAFile = "/tmp/ca.pem"
-	want.Slots = 2
+	want.MaxSessions = 2
 	want.Engine.Path = "/bin/sh"
 	want.Engine.Options = map[string]string{"Threads": "2"}
 	if err := WriteShellConfig(path, want); err != nil {
@@ -172,7 +172,7 @@ func TestWriteShellRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadShell: %v", err)
 	}
-	if got.Addr != want.Addr || got.Mode != want.Mode || got.Slots != 2 || got.Engine.Path != "/bin/sh" {
+	if got.Addr != want.Addr || got.Mode != want.Mode || got.MaxSessions != 2 || got.Engine.Path != "/bin/sh" {
 		t.Fatalf("round trip = %+v", got)
 	}
 	if !got.Insecure || got.CAFile != want.CAFile {

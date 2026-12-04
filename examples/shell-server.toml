@@ -6,7 +6,7 @@
 addr = "ws://192.168.145.125:11717/uci_net"
 token = ""
 mode = "server"
-slots = 4
+max_sessions = 4
 ping_interval = "20s"
 idle_timeout = "90s"
 

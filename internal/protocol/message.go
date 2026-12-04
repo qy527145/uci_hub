@@ -134,9 +134,9 @@ type Hello struct {
 	// connection: a provider that opens N links is aggregated into one compute
 	// node. Required when Role is "provider".
 	NodeID string `json:"node_id,omitempty"`
-	// Capacity is a provider's total concurrent-session capacity, announced
+	// MaxSessions is a provider's total concurrent-session limit, announced
 	// once per link.
-	Capacity int `json:"capacity,omitempty"`
+	MaxSessions int `json:"max_sessions,omitempty"`
 }
 
 // Welcome is the acceptor's answer to HELLO.

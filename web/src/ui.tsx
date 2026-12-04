@@ -148,12 +148,12 @@ export function Dot({ tone }: { tone: 'baize' | 'amber' | 'clay' }) {
   )
 }
 
-/* ── Capacity grid: sessions as board squares ─────────────────────────── */
+/* ── Session grid: sessions as board squares ──────────────────────────── */
 
-// CapacityGrid draws one square per seat. With a real limit every seat is
+// SessionGrid draws one square per session slot. With a real limit every one is
 // drawn; without one (unlimited) it draws used seats plus a few spare, which
 // is a hint rather than a bound.
-export function CapacityGrid({ used, max }: { used: number; max?: number }) {
+export function SessionGrid({ used, max }: { used: number; max?: number }) {
   const limited = max !== undefined && max > 0
   const total = limited ? Math.min(max, 32) : Math.min(Math.max(used + 4, 8), 32)
   const full = limited && used >= max

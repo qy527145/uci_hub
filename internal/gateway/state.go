@@ -10,7 +10,7 @@ import (
 
 type adminState struct {
 	// Providers remembers which compute nodes the operator switched off.
-	// Capacity is declared by the compute side, so only the choice is ours.
+	// The session limit is declared by the compute side, so only the switch is ours.
 	Providers map[string]bool `json:"providers_disabled,omitempty"`
 }
 

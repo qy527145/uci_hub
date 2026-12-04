@@ -22,7 +22,7 @@ type shellFile struct {
 	Addr         string            `toml:"addr"`
 	Token        string            `toml:"token"`
 	Mode         string            `toml:"mode"`
-	Slots        int               `toml:"slots"`
+	MaxSessions  int               `toml:"max_sessions"`
 	NodeID       string            `toml:"node_id"`
 	PingInterval string            `toml:"ping_interval"`
 	IdleTimeout  string            `toml:"idle_timeout"`
@@ -107,8 +107,8 @@ func LoadShell(path string) (shell.Config, error) {
 	if f.Mode != "" {
 		cfg.Mode = f.Mode
 	}
-	if f.Slots > 0 {
-		cfg.Slots = f.Slots
+	if f.MaxSessions > 0 {
+		cfg.MaxSessions = f.MaxSessions
 	}
 	if f.NodeID != "" {
 		cfg.NodeID = f.NodeID
@@ -270,7 +270,7 @@ func WriteShellConfig(path string, cfg shell.Config) error {
 		Addr:         cfg.Addr,
 		Token:        cfg.Token,
 		Mode:         cfg.Mode,
-		Slots:        cfg.Slots,
+		MaxSessions:  cfg.MaxSessions,
 		NodeID:       cfg.NodeID,
 		PingInterval: cfg.PingInterval.String(),
 		IdleTimeout:  cfg.IdleTimeout.String(),

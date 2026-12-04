@@ -10,7 +10,7 @@ export interface SourceStatus {
   kind: 'engine' | 'provider'
   id: string
   name: string
-  capacity: number
+  max_sessions: number
   load: number
   parked?: number
   enabled: boolean

@@ -94,7 +94,7 @@ func TestServerShellProvidesCompute(t *testing.T) {
 
 	scfg := clientConfig(addr)
 	scfg.Mode = shell.ModeServer
-	scfg.Slots = 1
+	scfg.MaxSessions = 1
 	scfg.Engine = shell.EngineConfig{Path: testutil.FakeEngine(t)}
 	server := startShell(t, scfg)
 	_ = server // stays up for the whole test

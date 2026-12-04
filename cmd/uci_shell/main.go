@@ -55,7 +55,7 @@ func usage() {
 
 usage:
   uci_shell [--config PATH] [--addr URL] [--token TOKEN] [--mode client|server]
-            [--slots N] [--engine-path PATH] [--engine-arg ARG]...
+            [--max-sessions N] [--engine-path PATH] [--engine-arg ARG]...
             [--node-id ID] [--insecure] [--ca-file PEM] [-e KEY=VALUE]...
   uci_shell init  [same flags] [--ping-interval 20s] [--idle-timeout 90s]
   uci_shell config [--config PATH]
@@ -67,9 +67,10 @@ modes:
   server   this machine offers compute to a gateway.
            stdio-uci 公口  →  engine       ws-ucinet 母口  →  gateway
 
-  --mode server requires --engine-path. --slots (default 1) is how many links
-  the shell keeps parked; each link becomes one engine session when the gateway
-  uses it. The engine is spawned on first use, so idle slots cost nothing.
+  --mode server requires --engine-path. --max-sessions (default 1) is this
+  machine's concurrent-session limit: the shell keeps that many links parked,
+  one engine session per link. The engine is spawned on first use, so unused
+  sessions cost nothing.
 
   --addr accepts ws:// or wss:// (host:port[/path] works too). For a gateway
   behind a TLS-terminating proxy with a self-signed certificate, pass
@@ -88,7 +89,7 @@ func runShell(args []string, log *slog.Logger) {
 	addr := fs.String("addr", "", "gateway address, e.g. ws://host:11717/uci_net")
 	token := fs.String("token", "", "shared token")
 	mode := fs.String("mode", "", "client (default) or server")
-	slots := fs.Int("slots", 0, "server mode: links to keep open (default 1)")
+	maxSessions := fs.Int("max-sessions", 0, "server mode: concurrent sessions this machine offers (default 1)")
 	nodeID := fs.String("node-id", "", "server mode: stable identity for this machine")
 	enginePath := fs.String("engine-path", "", "server mode: local UCI engine binary")
 	engineArgs := stringSliceFlag(fs, "engine-arg", "server mode: engine argument (repeatable)")
@@ -118,8 +119,8 @@ func runShell(args []string, log *slog.Logger) {
 	if *mode != "" {
 		cfg.Mode = *mode
 	}
-	if *slots != 0 {
-		cfg.Slots = *slots
+	if *maxSessions != 0 {
+		cfg.MaxSessions = *maxSessions
 	}
 	if *nodeID != "" {
 		cfg.NodeID = *nodeID
@@ -169,7 +170,7 @@ func runInit(args []string) {
 	addr := fs.String("addr", "", "gateway address, host:port or ws://host:port")
 	token := fs.String("token", "", "shared token")
 	mode := fs.String("mode", "", "client (default) or server")
-	slots := fs.Int("slots", 0, "server mode: links to keep open")
+	maxSessions := fs.Int("max-sessions", 0, "server mode: concurrent sessions this machine offers")
 	nodeID := fs.String("node-id", "", "server mode: stable identity for this machine")
 	enginePath := fs.String("engine-path", "", "server mode: local UCI engine binary")
 	engineArgs := stringSliceFlag(fs, "engine-arg", "server mode: engine argument (repeatable)")
@@ -205,8 +206,8 @@ func runInit(args []string) {
 	if *mode != "" {
 		cfg.Mode = *mode
 	}
-	if *slots != 0 {
-		cfg.Slots = *slots
+	if *maxSessions != 0 {
+		cfg.MaxSessions = *maxSessions
 	}
 	if *nodeID != "" {
 		cfg.NodeID = *nodeID
@@ -258,7 +259,7 @@ func runInit(args []string) {
 		fmt.Printf("  ca_file = %s\n", cfg.CAFile)
 	}
 	if cfg.Mode == shell.ModeServer {
-		fmt.Printf("  slots = %d\n", cfg.Slots)
+		fmt.Printf("  max_sessions = %d\n", cfg.MaxSessions)
 		fmt.Printf("  engine = %s\n", cfg.Engine.Path)
 		if len(cfg.Engine.Args) > 0 {
 			fmt.Printf("  engine.args = %s\n", strings.Join(cfg.Engine.Args, " "))
@@ -297,7 +298,7 @@ func runConfig(args []string) {
 	fmt.Printf("addr = %s\n", cfg.Addr)
 	fmt.Printf("mode = %s\n", cfg.Mode)
 	if cfg.Mode == shell.ModeServer {
-		fmt.Printf("slots = %d\n", cfg.Slots)
+		fmt.Printf("max_sessions = %d\n", cfg.MaxSessions)
 		fmt.Printf("engine.path = %s\n", cfg.Engine.Path)
 		if len(cfg.Engine.Args) > 0 {
 			fmt.Printf("engine.args = %s\n", strings.Join(cfg.Engine.Args, " "))

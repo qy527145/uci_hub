@@ -7,27 +7,27 @@ import (
 )
 
 // provider is the hub's view of one compute machine that dialed in. A provider
-// announces a capacity once; each connection is one slot, so the machine keeps
-// `capacity` links parked and the hub takes them one at a time.
+// announces its session limit once; each connection is one session, so the
+// machine keeps `maxSessions` links parked and the hub takes them one at a time.
 //
 // A parked link is the registration, its liveness is the health check, and
-// closing it removes that capacity. Nothing is dialed back.
+// closing it removes those sessions. Nothing is dialed back.
 type provider struct {
-	nodeID   string
-	capacity int
-	disabled bool
-	load     int
-	slots    chan *link.Link
+	nodeID      string
+	maxSessions int
+	disabled    bool
+	load        int
+	slots       chan *link.Link
 }
 
-func newProvider(nodeID string, capacity int) *provider {
-	if capacity <= 0 {
-		capacity = 1
+func newProvider(nodeID string, maxSessions int) *provider {
+	if maxSessions <= 0 {
+		maxSessions = 1
 	}
-	if capacity > 256 {
-		capacity = 256
+	if maxSessions > 256 {
+		maxSessions = 256
 	}
-	return &provider{nodeID: nodeID, capacity: capacity, slots: make(chan *link.Link, capacity)}
+	return &provider{nodeID: nodeID, maxSessions: maxSessions, slots: make(chan *link.Link, maxSessions)}
 }
 
 // take pops one live parked link and counts it as in use. Dead links found on
@@ -91,14 +91,14 @@ func (g *Server) serveProvider(l *link.Link) {
 	}
 	p := g.providers[l.NodeID()]
 	if p == nil {
-		p = newProvider(l.NodeID(), l.Capacity())
+		p = newProvider(l.NodeID(), l.MaxSessions())
 		p.disabled = g.nodesOff[l.NodeID()]
 		g.providers[l.NodeID()] = p
-		g.log.Info("gateway: provider joined", "node", p.nodeID, "capacity", p.capacity)
-	} else if l.Capacity() > p.capacity {
+		g.log.Info("gateway: provider joined", "node", p.nodeID, "max_sessions", p.maxSessions)
+	} else if l.MaxSessions() > p.maxSessions {
 		// A machine that grew keeps the larger limit; the parked channel is
 		// sized once, so this is advisory for status only.
-		p.capacity = l.Capacity()
+		p.maxSessions = l.MaxSessions()
 	}
 	ok := p.add(l)
 	g.mu.Unlock()

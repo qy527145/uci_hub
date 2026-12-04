@@ -38,7 +38,7 @@ uci_gateway --host 0.0.0.0 --port 11717 --engine-path /usr/local/bin/pikafish
 
 - 一个端口同时提供：控制台 `http://HOST:11717/`、管理 API `/api/*`、WS 端点 `/uci_net`。
 - `--engine-path` 可重复，配几个就是几个本地引擎；一个都不配就是纯调度，只靠算力端供能。
-- `--engine-max N`：本地引擎的并发会话上限，默认 4（每个会话一个引擎进程），对所有 `--engine-path` 生效。
+- `--engine-max-sessions N`：本地引擎的并发会话上限，默认 4（每个会话一个引擎进程），对所有 `--engine-path` 生效。
 - `--state PATH`：算力端启停选择的持久化位置。引擎列表本身写回配置文件。
 - 管理后台「本地引擎」页可以随时增删引擎、改路径/选项、启用/停用；只有启用的引擎参与调度，正在跑的会话不受影响。
 - `ADMIN_TOKEN`（或 `--admin-token`）：管理后台的管理令牌。设置了之后，`/api/engines`、`/api/providers` 和背后的页面都要带令牌；概览、接入引导、下载仍然公开。不设则管理页不设防。
@@ -142,10 +142,10 @@ printf 'uci\nisready\ngo depth 20\nquit\n' | uci_shell --addr 127.0.0.1:11717
 
 ```sh
 uci_shell --addr ws://192.168.145.125:11717/uci_net --mode server \
-          --engine-path /usr/local/bin/pikafish --slots 4
+          --engine-path /usr/local/bin/pikafish --max-sessions 4
 ```
 
-- `--slots N`：保持 N 条空闲链接。每条链接在网关取用时才拉起一个引擎进程，空闲不占资源。
+- `--max-sessions N`：这台机器的并发会话上限，保持 N 条空闲链接。每条链接在网关取用时才拉起一个引擎进程，空闲不占资源。
 - 引擎在网关发来第一条命令时才启动；加载 NNUE 的耗时落在网关的"预绑定"上（网关在客户端连上时就开始绑定，不等 `go`）。
 - 算力端断线会自动重连（500ms 起，指数退避到 10s）。
 - 同一个 `node_id` 的多条链接在网关聚合成一个算力来源。默认 `node_id` 由主机名 + 地址 + 引擎路径派生，可用 `--node-id` 固定。
@@ -154,7 +154,7 @@ uci_shell --addr ws://192.168.145.125:11717/uci_net --mode server \
 
 ```sh
 uci_shell init --addr ws://192.168.145.125:11717/uci_net --mode server \
-               --engine-path /usr/local/bin/pikafish --slots 4
+               --engine-path /usr/local/bin/pikafish --max-sessions 4
 uci_shell
 ```
 
@@ -163,7 +163,7 @@ uci_shell
 ```toml
 addr = "ws://192.168.145.125:11717/uci_net"
 mode = "server"
-slots = 4
+max_sessions = 4
 
 [engine]
 path = "/usr/local/bin/pikafish"
@@ -237,7 +237,7 @@ After=network-online.target
 
 [Service]
 ExecStart=/usr/local/bin/uci_shell --addr ws://GW:11717/uci_net --mode server \
-          --engine-path /opt/engine/pikafish --slots 4
+          --engine-path /opt/engine/pikafish --max-sessions 4
 Restart=always
 RestartSec=2
 User=uci
@@ -256,6 +256,6 @@ WantedBy=multi-user.target
 |------|--------|
 | 客户端显示 `gateway unreachable` | 地址、端口、防火墙；反代是否放行 `/uci_net` |
 | 客户端显示 `no compute available` | 网关控制台的"算力来源"是否为空；算力端是否已连接 |
-| 客户端显示 `compute lost` | 本地引擎崩溃或算力端掉线；`--slots` 是否小于并发需求 |
+| 客户端显示 `compute lost` | 本地引擎崩溃或算力端掉线；`--max-sessions` 是否小于并发需求 |
 | 算力端连不上 | 令牌是否一致；网关是否要求 `AUTH` |
-| 引擎没有输出 | 引擎路径是否可执行；该引擎席位是否已满；控制台中该引擎是否被停用 |
+| 引擎没有输出 | 引擎路径是否可执行；该引擎的会话上限是否已满；控制台中该引擎是否被停用 |

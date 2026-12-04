@@ -50,8 +50,8 @@ type DialConfig struct {
 	Role string
 	// NodeID is required when Role is provider.
 	NodeID string
-	// Capacity is the provider's total concurrent-session capacity.
-	Capacity int
+	// MaxSessions is the provider's total concurrent-session limit.
+	MaxSessions int
 
 	PingInterval time.Duration
 	IdleTimeout  time.Duration
@@ -72,11 +72,11 @@ type ServerConfig struct {
 type Link struct {
 	conn transport.Conn
 
-	role      string
-	nodeID    string
-	capacity  int
-	peerAgent string
-	sessionID string
+	role        string
+	nodeID      string
+	maxSessions int
+	peerAgent   string
+	sessionID   string
 
 	in   chan string
 	out  chan string
@@ -124,11 +124,11 @@ func Dial(ctx context.Context, t transport.Transport, addr string, cfg DialConfi
 		return nil, err
 	}
 	hello := protocol.MustJSON(protocol.TypeHello, protocol.Hello{
-		Version:  protocol.Version,
-		Agent:    agent,
-		Role:     role,
-		NodeID:   cfg.NodeID,
-		Capacity: cfg.Capacity,
+		Version:     protocol.Version,
+		Agent:       agent,
+		Role:        role,
+		NodeID:      cfg.NodeID,
+		MaxSessions: cfg.MaxSessions,
 	})
 	if err := conn.WriteMessage(hello); err != nil {
 		_ = conn.Close()
@@ -191,7 +191,7 @@ func Dial(ctx context.Context, t transport.Transport, addr string, cfg DialConfi
 	l := newLink(conn)
 	l.role = role
 	l.nodeID = cfg.NodeID
-	l.capacity = cfg.Capacity
+	l.maxSessions = cfg.MaxSessions
 	l.peerAgent = welcome.Agent
 	l.sessionID = sid
 	l.start()
@@ -279,7 +279,7 @@ func Accept(conn transport.Conn, cfg ServerConfig) (*Link, error) {
 	l := newLink(conn)
 	l.role = role
 	l.nodeID = hello.NodeID
-	l.capacity = hello.Capacity
+	l.maxSessions = hello.MaxSessions
 	l.peerAgent = hello.Agent
 	l.sessionID = sid
 	l.start()
@@ -470,8 +470,8 @@ func (l *Link) Role() string { return l.role }
 // NodeID is the peer's stable identity (providers only).
 func (l *Link) NodeID() string { return l.nodeID }
 
-// Capacity is the peer's announced session capacity (providers only).
-func (l *Link) Capacity() int { return l.capacity }
+// MaxSessions is the peer's announced session limit (providers only).
+func (l *Link) MaxSessions() int { return l.maxSessions }
 
 // SessionID is the identifier the acceptor assigned in WELCOME.
 func (l *Link) SessionID() string { return l.sessionID }

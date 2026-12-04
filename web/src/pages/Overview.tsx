@@ -1,4 +1,4 @@
-import { Badge, CapacityGrid, Card, Dot, EmptyRow, Stat, Table, Td } from '../ui'
+import { Badge, SessionGrid, Card, Dot, EmptyRow, Stat, Table, Td } from '../ui'
 import type { SourceStatus, Status } from '../types'
 
 function uptime(secs: number): string {
@@ -18,7 +18,7 @@ function sourceKind(s: SourceStatus) {
 export default function Overview({ status }: { status: Status | null }) {
   const s = status
   const available = s?.sources.filter((x) => x.available).length ?? 0
-  const seats = s?.sources.reduce((n, x) => n + (x.capacity || 0), 0) ?? 0
+  const seats = s?.sources.reduce((n, x) => n + (x.max_sessions || 0), 0) ?? 0
   const used = s?.sources.reduce((n, x) => n + x.load, 0) ?? 0
 
   return (
@@ -26,9 +26,9 @@ export default function Overview({ status }: { status: Status | null }) {
       <Card title="运行概览" subtitle="实时状态，每 2 秒刷新">
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 24 }}>
           <Stat label="Uptime" value={s ? uptime(s.uptime_sec) : '—'} hint={s?.addr} />
-          <Stat label="在线会话" value={s?.sessions.length ?? 0} hint={`${used} 个算力席位在用`} tone={used ? 'baize' : undefined} />
+          <Stat label="在线会话" value={s?.sessions.length ?? 0} hint={`${used} 个会话在用`} tone={used ? 'baize' : undefined} />
           <Stat label="算力来源" value={s?.sources.length ?? 0} hint={`${available} 个可用`} tone={available ? 'baize' : 'clay'} />
-          <Stat label="总席位" value={seats || '—'} hint="0 表示不限额" />
+          <Stat label="会话上限合计" value={seats || '—'} hint="0 表示不限额" />
           <Stat label="协议" value="ws-ucinet/1" hint="WebSocket · JSON 信封" />
         </div>
       </Card>
@@ -37,15 +37,15 @@ export default function Overview({ status }: { status: Status | null }) {
         title="算力来源"
         subtitle="本地引擎与拨入的算力端，只有启用的参与调度；开关在管理后台"
       >
-        <Table headers={['来源', '类型', '席位', '已用', '待命链接', '状态']}>
+        <Table headers={['来源', '类型', '会话上限', '已用', '待命链接', '状态']}>
           {s?.sources.length ? (
             s.sources.map((src) => (
               <tr key={`${src.kind}:${src.id}`}>
                 <Td mono>{src.name}</Td>
                 <Td>{sourceKind(src)}</Td>
-                <Td mono>{src.capacity || '∞'}</Td>
+                <Td mono>{src.max_sessions || '∞'}</Td>
                 <Td>
-                  <CapacityGrid used={src.load} max={src.capacity || undefined} />
+                  <SessionGrid used={src.load} max={src.max_sessions || undefined} />
                 </Td>
                 <Td mono>{src.kind === 'provider' ? src.parked ?? 0 : '—'}</Td>
                 <Td>
@@ -62,7 +62,7 @@ export default function Overview({ status }: { status: Status | null }) {
         </Table>
       </Card>
 
-      <Card title="在线会话" subtitle="每个客户端 shell 占一个席位">
+      <Card title="在线会话" subtitle="每个客户端 shell 占用一个会话">
         <Table headers={['会话', '落点', '命令', 'go', '最后活动']}>
           {s?.sessions.length ? (
             s.sessions.map((x) => (
