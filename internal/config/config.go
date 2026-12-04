@@ -26,6 +26,8 @@ type shellFile struct {
 	NodeID       string            `toml:"node_id"`
 	PingInterval string            `toml:"ping_interval"`
 	IdleTimeout  string            `toml:"idle_timeout"`
+	Insecure     bool              `toml:"insecure,omitempty"`
+	CAFile       string            `toml:"ca_file,omitempty"`
 	Env          map[string]string `toml:"env"`
 	Engine       shellEngineFile   `toml:"engine"`
 }
@@ -111,6 +113,8 @@ func LoadShell(path string) (shell.Config, error) {
 	if f.NodeID != "" {
 		cfg.NodeID = f.NodeID
 	}
+	cfg.Insecure = f.Insecure
+	cfg.CAFile = f.CAFile
 	cfg.Env = envMapToEntries(f.Env)
 	cfg.Engine = shell.EngineConfig{
 		Path:    f.Engine.Path,
@@ -270,6 +274,8 @@ func WriteShellConfig(path string, cfg shell.Config) error {
 		NodeID:       cfg.NodeID,
 		PingInterval: cfg.PingInterval.String(),
 		IdleTimeout:  cfg.IdleTimeout.String(),
+		Insecure:     cfg.Insecure,
+		CAFile:       cfg.CAFile,
 		Env:          envEntriesToMap(cfg.Env),
 		Engine: shellEngineFile{
 			Path:    cfg.Engine.Path,

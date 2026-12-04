@@ -77,6 +77,43 @@ Hash = "1024"
 
 ---
 
+## 2.1 TLS（推荐交给 nginx 终止）
+
+网关本身只讲 `http` / `ws`，证书由前面的 nginx 终止；浏览器和 shell 用
+`https` / `wss` 访问，协议内容不变：
+
+```nginx
+map $http_upgrade $connection_upgrade { default upgrade; '' close; }
+
+server {
+    listen 443 ssl;
+    server_name hub.example.com;
+    ssl_certificate     /etc/nginx/ssl/server.crt;
+    ssl_certificate_key /etc/nginx/ssl/server.key;
+
+    location = /uci_gateway { return 302 /uci_gateway/; }
+
+    location ^~ /uci_gateway/ {
+        proxy_pass http://192.168.145.125:11717/;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_read_timeout 86400s;
+        proxy_send_timeout 86400s;
+    }
+}
+```
+
+- 控制台按页面协议自动选 `ws://` / `wss://`，不用改配置；
+  `/api/guide` 也认 `X-Forwarded-Proto`，直接读接口的脚本同样拿到 `wss://`。
+- shell 连自签证书的网关：加 `--insecure`，或 `--ca-file 证书.pem`（会并入系统信任池）。
+  `uci_shell init` 同样接受这两个参数，写进 `shell.toml`（`insecure = true` / `ca_file = "..."`）。
+- 公开证书（Let's Encrypt 等）不需要任何额外参数，shell 默认用系统信任池校验。
+
+---
+
 ## 3. 客户端
 
 ```sh

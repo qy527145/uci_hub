@@ -158,8 +158,10 @@ func TestWriteGatewayRoundTrip(t *testing.T) {
 func TestWriteShellRoundTrip(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "shell.toml")
 	want := shell.DefaultConfig()
-	want.Addr = "ws://127.0.0.1:11717/uci_net"
+	want.Addr = "wss://127.0.0.1:11717/uci_net"
 	want.Mode = shell.ModeServer
+	want.Insecure = true
+	want.CAFile = "/tmp/ca.pem"
 	want.Slots = 2
 	want.Engine.Path = "/bin/sh"
 	want.Engine.Options = map[string]string{"Threads": "2"}
@@ -172,6 +174,9 @@ func TestWriteShellRoundTrip(t *testing.T) {
 	}
 	if got.Addr != want.Addr || got.Mode != want.Mode || got.Slots != 2 || got.Engine.Path != "/bin/sh" {
 		t.Fatalf("round trip = %+v", got)
+	}
+	if !got.Insecure || got.CAFile != want.CAFile {
+		t.Fatalf("tls options = insecure %v, ca %q", got.Insecure, got.CAFile)
 	}
 	if got.Engine.Options["Threads"] != "2" {
 		t.Fatalf("options = %v", got.Engine.Options)

@@ -2,6 +2,10 @@ package transport_test
 
 import (
 	"context"
+	"crypto/tls"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -140,5 +144,28 @@ func TestWithPathKeepsProxyPrefix(t *testing.T) {
 		if got := transport.WithPath(in, transport.ClientWSPath); got != want {
 			t.Errorf("WithPath(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestDialWSSInsecure(t *testing.T) {
+	wl := transport.NewWSListener(nil)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		transport.AcceptWS(rw, r, wl)
+	}))
+	defer srv.Close()
+
+	tr := transport.WS{TLS: &tls.Config{InsecureSkipVerify: true}}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	addr := strings.Replace(srv.URL, "https://", "wss://", 1) + transport.ClientWSPath
+	conn, err := tr.Dial(ctx, addr)
+	if err != nil {
+		t.Fatalf("Dial wss: %v", err)
+	}
+	defer conn.Close()
+
+	// The same dial without the opt-in must fail on the self-signed cert.
+	if _, err := (transport.WS{}).Dial(ctx, addr); err == nil {
+		t.Fatal("Dial wss without TLS options succeeded, want certificate error")
 	}
 }

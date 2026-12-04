@@ -7,6 +7,7 @@ package transport
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,6 +35,9 @@ const ClientWSPath = "/uci_net"
 type WS struct {
 	// Path overrides ClientWSPath for Dial and the standalone Listen server.
 	Path string
+	// TLS configures wss:// dials (system roots when nil). The Gateway itself
+	// serves plain HTTP and expects a reverse proxy to terminate TLS.
+	TLS *tls.Config
 }
 
 func (w WS) wsPath() string {
@@ -46,9 +50,13 @@ func (w WS) wsPath() string {
 // Dial opens a WebSocket connection to addr.
 func (w WS) Dial(ctx context.Context, addr string) (Conn, error) {
 	u := buildWSURL(addr, w.wsPath())
+	tr := proxyTransport()
+	if w.TLS != nil {
+		tr.TLSClientConfig = w.TLS
+	}
 	wc, _, err := websocket.Dial(ctx, u, &websocket.DialOptions{
 		CompressionMode: websocket.CompressionDisabled,
-		HTTPClient:      &http.Client{Transport: proxyTransport()},
+		HTTPClient:      &http.Client{Transport: tr},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("transport ws: dial %s: %w", addr, err)

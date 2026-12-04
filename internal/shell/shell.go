@@ -12,6 +12,8 @@ package shell
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -63,6 +65,12 @@ type Config struct {
 	// Env holds KEY=VALUE overrides applied to this process before it dials,
 	// so a chess GUI that passes no arguments still gets a proxy setting.
 	Env []string
+
+	// Insecure skips TLS verification for wss:// addresses. Intended for a
+	// gateway behind a reverse proxy with a self-signed certificate.
+	Insecure bool
+	// CAFile adds a PEM bundle to the trust store for wss:// dials.
+	CAFile string
 }
 
 // DefaultConfig returns Shell defaults.
@@ -116,7 +124,33 @@ func (c *Config) Validate() error {
 	} else {
 		c.Engine.Env = env
 	}
+	if c.CAFile != "" {
+		if _, err := os.Stat(c.CAFile); err != nil {
+			return fmt.Errorf("shell: ca file %q: %w", c.CAFile, err)
+		}
+	}
 	return nil
+}
+
+// tlsConfig builds the wss:// client configuration. Plain ws:// dials ignore
+// it, so the flags are harmless on an unencrypted link.
+func (c Config) tlsConfig() *tls.Config {
+	if c.Insecure {
+		return &tls.Config{InsecureSkipVerify: true} //nolint:gosec // operator choice for self-signed LAN certs
+	}
+	if c.CAFile == "" {
+		return nil
+	}
+	pem, err := os.ReadFile(c.CAFile)
+	if err != nil {
+		return nil
+	}
+	pool, err := x509.SystemCertPool()
+	if err != nil || pool == nil {
+		pool = x509.NewCertPool()
+	}
+	pool.AppendCertsFromPEM(pem)
+	return &tls.Config{RootCAs: pool}
 }
 
 // Run runs the Shell until stdin closes, the user sends quit, or ctx ends.
@@ -470,7 +504,7 @@ func (r *clientRunner) connectLoop(ctx context.Context) {
 
 func (r *clientRunner) connectOnce(ctx context.Context) (*link.Link, error) {
 	addr := transport.WithPath(r.cfg.Addr, transport.ClientWSPath)
-	return link.Dial(ctx, transport.WS{}, addr, link.DialConfig{
+	return link.Dial(ctx, transport.WS{TLS: r.cfg.tlsConfig()}, addr, link.DialConfig{
 		Token:        r.cfg.Token,
 		Agent:        protocol.Agent,
 		Role:         protocol.RoleConsumer,
@@ -637,7 +671,7 @@ func serveSlot(ctx context.Context, cfg Config) {
 			return
 		default:
 		}
-		l, err := link.Dial(ctx, transport.WS{}, transport.WithPath(cfg.Addr, transport.ClientWSPath), link.DialConfig{
+		l, err := link.Dial(ctx, transport.WS{TLS: cfg.tlsConfig()}, transport.WithPath(cfg.Addr, transport.ClientWSPath), link.DialConfig{
 			Token:        cfg.Token,
 			Agent:        protocol.Agent,
 			Role:         protocol.RoleProvider,

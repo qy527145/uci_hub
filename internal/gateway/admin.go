@@ -6,6 +6,7 @@ package gateway
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 
 	"uci_hub/internal/protocol"
 	"uci_hub/internal/transport"
@@ -94,11 +95,22 @@ func (g *Server) apiProviders(rw http.ResponseWriter, r *http.Request) {
 	writeJSON(rw, http.StatusOK, map[string]any{"node": node, "disabled": body.Disabled})
 }
 
+// forwardedHTTPS reports whether a TLS-terminating proxy in front of us served
+// the request over https. Without it the console would hand out ws:// URLs to
+// guidance consumers even though the browser page is https.
+func forwardedHTTPS(r *http.Request) bool {
+	proto := r.Header.Get("X-Forwarded-Proto")
+	if i := strings.IndexByte(proto, ','); i >= 0 {
+		proto = proto[:i]
+	}
+	return strings.EqualFold(strings.TrimSpace(proto), "https")
+}
+
 // apiGuide returns the commands for both ports. The URLs are derived from the
 // request, so a reverse proxy prefix and TLS termination both survive.
 func (g *Server) apiGuide(rw http.ResponseWriter, r *http.Request) {
 	scheme := "ws"
-	if r.TLS != nil {
+	if r.TLS != nil || forwardedHTTPS(r) {
 		scheme = "wss"
 	}
 	wsURL := scheme + "://" + r.Host + transport.ClientWSPath

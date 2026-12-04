@@ -56,7 +56,7 @@ func usage() {
 usage:
   uci_shell [--config PATH] [--addr URL] [--token TOKEN] [--mode client|server]
             [--slots N] [--engine-path PATH] [--engine-arg ARG]...
-            [--node-id ID] [-e KEY=VALUE]...
+            [--node-id ID] [--insecure] [--ca-file PEM] [-e KEY=VALUE]...
   uci_shell init  [same flags] [--ping-interval 20s] [--idle-timeout 90s]
   uci_shell config [--config PATH]
   uci_shell version
@@ -71,7 +71,9 @@ modes:
   the shell keeps parked; each link becomes one engine session when the gateway
   uses it. The engine is spawned on first use, so idle slots cost nothing.
 
-  --addr accepts ws://host:port[/path] or a bare host:port.
+  --addr accepts ws:// or wss:// (host:port[/path] works too). For a gateway
+  behind a TLS-terminating proxy with a self-signed certificate, pass
+  --insecure or --ca-file the proxy's CA bundle.
   Without flags the shell reads shell.toml beside the binary, which 'init'
   writes, so a GUI can load the binary with no arguments.
 
@@ -92,6 +94,8 @@ func runShell(args []string, log *slog.Logger) {
 	engineArgs := stringSliceFlag(fs, "engine-arg", "server mode: engine argument (repeatable)")
 	ping := fs.String("ping-interval", "", "keepalive interval, e.g. 20s")
 	idle := fs.String("idle-timeout", "", "idle timeout, e.g. 90s")
+	insecure := fs.Bool("insecure", false, "skip wss:// certificate verification (self-signed proxy)")
+	caFile := fs.String("ca-file", "", "PEM bundle to trust for wss://")
 	env := envFlags(fs)
 	version := fs.Bool("version", false, "print version")
 	_ = fs.Parse(args)
@@ -132,6 +136,12 @@ func runShell(args []string, log *slog.Logger) {
 	if cfg.IdleTimeout, err = durOr(*idle, cfg.IdleTimeout); err != nil {
 		fatal(log, err)
 	}
+	if *insecure {
+		cfg.Insecure = true
+	}
+	if *caFile != "" {
+		cfg.CAFile = *caFile
+	}
 	if cfg.Env, err = envkv.Merge(cfg.Env, *env); err != nil {
 		fatal(log, err)
 	}
@@ -165,6 +175,8 @@ func runInit(args []string) {
 	engineArgs := stringSliceFlag(fs, "engine-arg", "server mode: engine argument (repeatable)")
 	ping := fs.String("ping-interval", "", "keepalive interval, e.g. 20s")
 	idle := fs.String("idle-timeout", "", "idle timeout, e.g. 90s")
+	insecure := fs.Bool("insecure", false, "skip wss:// certificate verification (self-signed proxy)")
+	caFile := fs.String("ca-file", "", "PEM bundle to trust for wss://")
 	env := envFlags(fs)
 	_ = fs.Parse(args)
 
@@ -205,6 +217,12 @@ func runInit(args []string) {
 	if len(*engineArgs) > 0 {
 		cfg.Engine.Args = append([]string(nil), *engineArgs...)
 	}
+	if *insecure {
+		cfg.Insecure = true
+	}
+	if *caFile != "" {
+		cfg.CAFile = *caFile
+	}
 	var err error
 	if cfg.Env, err = envkv.Merge(cfg.Env, *env); err != nil {
 		fmt.Fprintln(os.Stderr, "uci_shell init:", err)
@@ -233,6 +251,12 @@ func runInit(args []string) {
 	fmt.Printf("wrote %s\n", path)
 	fmt.Printf("  addr = %s\n", cfg.Addr)
 	fmt.Printf("  mode = %s\n", cfg.Mode)
+	if cfg.Insecure {
+		fmt.Printf("  insecure = true\n")
+	}
+	if cfg.CAFile != "" {
+		fmt.Printf("  ca_file = %s\n", cfg.CAFile)
+	}
 	if cfg.Mode == shell.ModeServer {
 		fmt.Printf("  slots = %d\n", cfg.Slots)
 		fmt.Printf("  engine = %s\n", cfg.Engine.Path)
@@ -283,6 +307,10 @@ func runConfig(args []string) {
 		}
 	}
 	fmt.Printf("token = %s\n", redact(cfg.Token))
+	fmt.Printf("insecure = %v\n", cfg.Insecure)
+	if cfg.CAFile != "" {
+		fmt.Printf("ca_file = %s\n", cfg.CAFile)
+	}
 	fmt.Printf("ping_interval = %s\n", cfg.PingInterval)
 	fmt.Printf("idle_timeout = %s\n", cfg.IdleTimeout)
 }
