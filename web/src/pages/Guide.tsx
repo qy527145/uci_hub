@@ -303,11 +303,33 @@ export default function Guide() {
       <Card title="算力端 shell" subtitle="把这台机器的引擎变成网关的算力；它用 ws-ucinet 母口拨向网关，用 stdio-uci 公口拉起引擎">
         {computeCmd ? (
           <>
+            <div
+              style={{
+                padding: '12px 14px',
+                background: 'var(--ink-0)',
+                border: '1px solid var(--line)',
+                borderLeft: '2px solid var(--brass-line)',
+                borderRadius: 'var(--r-md)',
+              }}
+            >
+              <div style={{ fontSize: '0.8rem', color: 'var(--ivory-dim)' }}>先准备一个 UCI 引擎</div>
+              <p style={{ fontSize: '0.76rem', color: 'var(--slate)', marginTop: 4, lineHeight: 1.7 }}>
+                shell 不附带引擎，命令里的 <code style={{ fontFamily: 'var(--mono)' }}>ENGINE_PATH</code>{' '}
+                换成引擎可执行文件的绝对路径。没有的话可以用皮卡鱼（Pikafish），从{' '}
+                <a href="https://www.pikafish.com" target="_blank" rel="noreferrer">
+                  pikafish.com
+                </a>{' '}
+                按系统下载对应构建；皮卡鱼还需要同目录的 <code style={{ fontFamily: 'var(--mono)' }}>.nnue</code>{' '}
+                评估文件，可在 <code style={{ fontFamily: 'var(--mono)' }}>shell.toml</code> 的{' '}
+                <code style={{ fontFamily: 'var(--mono)' }}>[engine.options]</code> 里用{' '}
+                <code style={{ fontFamily: 'var(--mono)' }}>EvalFile</code> 指定。
+              </p>
+            </div>
             <Command step="1" label="下载并启动" text={computeCmd} tone="brass" />
             <Command step="2" label="下载并写入 init 配置" text={computeInit} />
             <p style={{ fontSize: '0.74rem', color: 'var(--slate)', marginTop: 12 }}>
-              把 <code style={{ fontFamily: 'var(--mono)' }}>ENGINE_PATH</code> 换成这台机器上的 UCI 引擎。
-              一个 <code style={{ fontFamily: 'var(--mono)' }}>--slots</code> 链接对应一个并发会话；引擎在网关第一次发命令时才拉起。
+              一个 <code style={{ fontFamily: 'var(--mono)' }}>--slots</code> 链接对应一个并发会话；引擎在网关第一次发命令时才拉起，
+              空闲链接不占资源。
             </p>
           </>
         ) : (
