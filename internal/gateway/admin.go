@@ -6,10 +6,8 @@ package gateway
 import (
 	"encoding/json"
 	"net/http"
-	"strings"
 
 	"uci_hub/internal/protocol"
-	"uci_hub/internal/transport"
 )
 
 // registerAdminRoutes mounts the admin API on mux.
@@ -95,42 +93,18 @@ func (g *Server) apiProviders(rw http.ResponseWriter, r *http.Request) {
 	writeJSON(rw, http.StatusOK, map[string]any{"node": node, "disabled": body.Disabled})
 }
 
-// forwardedHTTPS reports whether a TLS-terminating proxy in front of us served
-// the request over https. Without it the console would hand out ws:// URLs to
-// guidance consumers even though the browser page is https.
-func forwardedHTTPS(r *http.Request) bool {
-	proto := r.Header.Get("X-Forwarded-Proto")
-	if i := strings.IndexByte(proto, ','); i >= 0 {
-		proto = proto[:i]
-	}
-	return strings.EqualFold(strings.TrimSpace(proto), "https")
-}
-
-// apiGuide returns the commands for both ports. The URLs are derived from the
-// request, so a reverse proxy prefix and TLS termination both survive.
+// apiGuide returns the facts the onboarding page needs. It deliberately does
+// not build URLs: behind a reverse proxy the Gateway cannot see the public
+// scheme, host or mount prefix (the proxy strips it), so any absolute address
+// invented here would be wrong. The browser composes ws(s)://host<prefix>/uci_net
+// from the address bar, and non-browser consumers should do the same from the
+// URL they called.
 func (g *Server) apiGuide(rw http.ResponseWriter, r *http.Request) {
-	scheme := "ws"
-	if r.TLS != nil || forwardedHTTPS(r) {
-		scheme = "wss"
-	}
-	wsURL := scheme + "://" + r.Host + transport.ClientWSPath
-	token := ""
-	if g.cfg.Token != "" {
-		token = " --token YOUR_TOKEN"
-	}
 	writeJSON(rw, http.StatusOK, map[string]any{
-		"ws_url":    wsURL,
 		"auth":      g.cfg.Token != "",
 		"version":   protocol.Version,
 		"engines":   len(g.Engines()),
 		"admin":     g.AdminProtected(),
 		"downloads": listDownloads(),
-		// Client shell: stdio-uci socket for the GUI, ws-ucinet plug toward us.
-		"client_cmd":  "./uci_shell --addr " + wsURL + token,
-		"client_init": "./uci_shell init --addr " + wsURL + token,
-		// Compute shell: ws-ucinet socket toward us, stdio-uci plug into a
-		// local engine.
-		"compute_cmd":  "./uci_shell --addr " + wsURL + " --mode server --engine-path ENGINE_PATH" + token,
-		"compute_init": "./uci_shell init --addr " + wsURL + " --mode server --engine-path ENGINE_PATH" + token,
 	})
 }

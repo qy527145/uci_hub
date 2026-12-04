@@ -45,14 +45,9 @@ export interface DownloadInfo {
 }
 
 export interface Guide {
-  ws_url: string
   auth: boolean
   version: string
   engines: number
   admin: boolean
   downloads: DownloadInfo[]
-  client_cmd: string
-  client_init: string
-  compute_cmd: string
-  compute_init: string
 }

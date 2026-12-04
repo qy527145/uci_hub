@@ -192,7 +192,7 @@ export default function Guide() {
     if (host?.os) setPlatform(host.os)
   }, [host])
 
-  const ws = rebaseWS(info?.ws_url)
+  const ws = rebaseWS()
   const token = info?.auth ? ' --token YOUR_TOKEN' : ''
   const downloads = info?.downloads ?? []
   const available = platforms.filter((p) => downloads.some((d) => d.os === p.os))

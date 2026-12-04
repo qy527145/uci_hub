@@ -99,15 +99,14 @@ server {
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $connection_upgrade;
         proxy_set_header Host $host;
-        proxy_set_header X-Forwarded-Proto https;
         proxy_read_timeout 86400s;
         proxy_send_timeout 86400s;
     }
 }
 ```
 
-- 控制台按页面协议自动选 `ws://` / `wss://`，不用改配置；
-  `/api/guide` 也认 `X-Forwarded-Proto`，直接读接口的脚本同样拿到 `wss://`。
+- 控制台按地址栏自己拼 `ws(s)://host<前缀>/uci_net`，不依赖后端知道外部协议；
+  网关在反代后面看不到真实 scheme、host 和前缀，所以 `/api/guide` 只返回事实字段，不拼 URL。
 - shell 连自签证书的网关：加 `--insecure`，或 `--ca-file 证书.pem`（会并入系统信任池）。
   `uci_shell init` 同样接受这两个参数，写进 `shell.toml`（`insecure = true` / `ca_file = "..."`）。
 - 公开证书（Let's Encrypt 等）不需要任何额外参数，shell 默认用系统信任池校验。

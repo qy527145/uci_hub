@@ -479,25 +479,3 @@ func getStatus(t *testing.T, url, token string) int {
 	defer resp.Body.Close()
 	return resp.StatusCode
 }
-
-func TestGuideUsesForwardedProto(t *testing.T) {
-	addr, stop := testutil.StartGateway(t, gateway.DefaultConfig())
-	defer stop()
-
-	req, _ := http.NewRequest(http.MethodGet, "http://"+addr+"/api/guide", nil)
-	req.Header.Set("X-Forwarded-Proto", "https")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("GET guide: %v", err)
-	}
-	defer resp.Body.Close()
-	var guide struct {
-		WSURL string `json:"ws_url"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&guide); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	if !strings.HasPrefix(guide.WSURL, "wss://") {
-		t.Fatalf("ws_url = %q, want wss://", guide.WSURL)
-	}
-}
