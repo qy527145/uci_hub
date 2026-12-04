@@ -278,18 +278,27 @@ func runClient(ctx context.Context, cfg Config, stdin io.Reader, stdout, stderr 
 			return ctx.Err()
 		case line, ok := <-lines:
 			if !ok {
-				r.waitIdle()
+				err := <-readErr
+				// A terminal's EOF is also how Ctrl+C reaches us on Windows,
+				// where the pending console read is aborted by the interrupt.
+				// Only a script has a queue worth flushing.
+				if r.drainOnEOF(ctx) {
+					r.waitIdle(ctx)
+				}
 				r.stop()
-				return <-readErr
+				if ctxErr := ctx.Err(); ctxErr != nil {
+					return ctxErr
+				}
+				return err
 			}
 			if r.handleLine(strings.TrimRight(line, "\r")) {
 				// In a script the last line is usually `quit` right after the
 				// search, so quit drains the answer instead of dropping it.
-				if r.scripted {
-					r.waitIdle()
+				if r.drainOnEOF(ctx) {
+					r.waitIdle(ctx)
 				}
 				r.stop()
-				return nil
+				return ctx.Err()
 			}
 		}
 	}
@@ -537,8 +546,9 @@ func (r *clientRunner) pump(l *link.Link) {
 }
 
 // waitIdle asks the engine `isready` and waits for `readyok`. Engines process
-// commands in order, so this waits out exactly the work a script queued.
-func (r *clientRunner) waitIdle() {
+// commands in order, so this waits out exactly the work a script queued. An
+// interrupt ends the wait: Ctrl+C means stop now, not "finish the queue".
+func (r *clientRunner) waitIdle(ctx context.Context) {
 	r.mu.Lock()
 	l := r.l
 	r.mu.Unlock()
@@ -561,8 +571,18 @@ func (r *clientRunner) waitIdle() {
 	case <-r.ready:
 		r.waitQuiet(flushGrace)
 	case <-r.done:
+	case <-ctx.Done():
 	case <-timer.C:
 	}
+}
+
+// drainOnEOF reports whether the queue should be flushed before exiting.
+// Only a script has a queue worth flushing, and never once an interrupt has
+// arrived: on Windows Ctrl+C aborts the pending console read, so a terminal's
+// EOF is the interrupt too, and waiting drainTimeout on a peer that never
+// answers readyok is exactly the stall this avoids.
+func (r *clientRunner) drainOnEOF(ctx context.Context) bool {
+	return r.scripted && ctx.Err() == nil
 }
 
 // waitQuiet blocks until the backend has been silent for d, capped at one

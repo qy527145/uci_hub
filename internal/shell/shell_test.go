@@ -9,8 +9,10 @@ import (
 	"time"
 
 	"uci_hub/internal/gateway"
+	"uci_hub/internal/link"
 	"uci_hub/internal/shell"
 	"uci_hub/internal/testutil"
+	"uci_hub/internal/transport"
 )
 
 type shellProc struct {
@@ -163,6 +165,81 @@ func TestBenchStderrReachesStdout(t *testing.T) {
 	p := startShell(t, clientConfig(addr))
 	p.send(t, "bench")
 	expect(t, p.out, 5*time.Second, func(s string) bool { return strings.Contains(s, "Nodes searched") })
+}
+
+// stubPeer accepts ws-ucinet links and never answers a UCI_IN line, standing in
+// for a gateway whose session has no engine bound. The returned channel fires
+// once a peer has completed the handshake.
+func stubPeer(t *testing.T) (addr string, attached <-chan struct{}) {
+	t.Helper()
+	wl, err := transport.WS{}.Listen("127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = wl.Close() })
+
+	att := make(chan struct{}, 8)
+	go func() {
+		for {
+			conn, err := wl.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				l, err := link.Accept(conn, link.ServerConfig{IdleTimeout: 10 * time.Second})
+				if err != nil {
+					return
+				}
+				att <- struct{}{}
+				for range l.Commands() {
+					// No engine behind this gateway: isready is never answered.
+				}
+			}()
+		}
+	}()
+	return wl.Addr().String(), att
+}
+
+// TestInterruptDuringDrainExitsPromptly covers the drain an EOF from stdin
+// triggers: the shell asks isready and waits up to drainTimeout for readyok.
+// An interrupt must win that wait, not sit it out. This is the Windows Ctrl+C
+// shape, where the pending console read ends as EOF and the signal arrives
+// while the drain is already running.
+func TestInterruptDuringDrainExitsPromptly(t *testing.T) {
+	addr, attached := stubPeer(t)
+	cfg := clientConfig(addr)
+
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		err := shell.Run(ctx, cfg, inR, outW, io.Discard)
+		_ = outW.Close()
+		done <- err
+	}()
+	go func() {
+		for range testutil.ReadLines(outR) {
+		}
+	}()
+
+	select {
+	case <-attached:
+	case <-time.After(5 * time.Second):
+		t.Fatal("shell never attached to the stub peer")
+	}
+
+	// EOF with no interrupt pending: the shell starts draining.
+	_ = inW.Close()
+	time.Sleep(200 * time.Millisecond)
+
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("interrupt did not end the drain")
+	}
 }
 
 // httpGet fetches a small JSON document as a string.
